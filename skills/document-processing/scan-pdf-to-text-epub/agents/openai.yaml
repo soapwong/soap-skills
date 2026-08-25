@@ -1,0 +1,4 @@
+interface:
+  display_name: "扫描 PDF 转文字 EPUB"
+  short_description: "将中文扫描 PDF 转为可搜索 EPUB 并保留原书图表"
+  default_prompt: "使用 $scan-pdf-to-text-epub 将这个扫描版 PDF 转换为可搜索的文字 EPUB，并保留原书图表。"

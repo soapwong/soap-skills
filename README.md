@@ -2,7 +2,7 @@
 
 [![Validate skills](https://github.com/soapwong/codex-skills-library/actions/workflows/validate-skills.yml/badge.svg)](https://github.com/soapwong/codex-skills-library/actions/workflows/validate-skills.yml)
 
-一个公开的个人 Agent Skills 库，用于沉淀可复用的投资研究、内容处理和知识学习工作流。每个 Skill 都采用开放的 [Agent Skills 规范](https://agentskills.io/specification)及 `SKILL.md` 目录格式，可以单独安装、更新和版本管理。
+一个公开的个人 Agent Skills 库，用于沉淀可复用的投资研究、创意媒体、文档处理和知识学习工作流。每个 Skill 都采用开放的 [Agent Skills 规范](https://agentskills.io/specification)及 `SKILL.md` 目录格式，可以单独安装、更新和版本管理。
 
 这里保存的是方法、约束和输出框架，不包含研报原文、付费文章全文、客户资料或访问凭据。
 
@@ -43,6 +43,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 | 投资研究 | [`industry-chain-investment-map`](skills/investment-research/industry-chain-investment-map/) | 将产业主题拆成价值量、瓶颈环节、A 股映射、业务纯度、投资主线和验证节点 | “XX 产业链”“XX A 股受益标的”“XX 投资主线” |
 | 创意媒体 | [`yiyan`](skills/creative-media/yiyan/) | 将播客逐字稿、视频文字稿或长文章蒸馏为冷静、完整的信息子弹 | “把这篇长文压成信息子弹”“整理这份播客逐字稿” |
 | 创意媒体 | [`laoqian-chart`](skills/creative-media/laoqian-chart/) | 按固定画布、字体、配色和版式生成公众号或播客数据图 PNG | “按老钱模板做图”“把这组数据画成统一风格图表” |
+| 文档处理 | [`scan-pdf-to-text-epub`](skills/document-processing/scan-pdf-to-text-epub/) | 将扫描版或图片型 PDF 转为可搜索、可重排的 EPUB 3，并保留原书图表 | “把这本扫描 PDF 转成文字 EPUB”“修复 OCR EPUB 丢失的图表” |
 | 知识学习 | [`domain-cornerstone`](skills/knowledge-learning/domain-cornerstone/) | 从九个维度提炼一个领域 120-130 条经时间检验的核心认知 | “给我投资学的基石”“XX 领域的基本”“cornerstone of XX” |
 
 ## 投资研究 Skill 怎么选
@@ -76,6 +77,12 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 - `yiyan` 保留原文中的数字、人名、公司和时间锚点，删除口语水分，把分散观点重组成可独立发布的冷随笔段落。
 - `laoqian-chart` 固定使用 2700 x 2400 白色画布、思源黑体、七色序列、双向网格、来源和出品方位置，并在输出前检查中文字形、标签遮挡和最终像素尺寸。
 
+### 文档处理 `document-processing`
+
+用于把难以检索或复用的文档转换为结构化、可搜索的阅读格式。
+
+- `scan-pdf-to-text-epub` 面向扫描版或图片型 PDF，自动判断文本层或 OCR 路径，生成可重排 EPUB 3 和配套 TXT；它会建立真实目录、裁切保留图表，并通过全书视觉复核和重复校验避免整页图片、图表文字泄漏或正文丢失。不适用于以整页扫描图为内容的固定版式 EPUB。
+
 ### 知识学习 `knowledge-learning`
 
 用于构建较少受短期信息影响的知识骨架。
@@ -89,6 +96,8 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 ```text
 .
 |-- skills/
+|   |-- document-processing/
+|   |   `-- scan-pdf-to-text-epub/
 |   |-- investment-research/
 |   |   |-- broker-report-decisions/
 |   |   |-- company-one-pager/
