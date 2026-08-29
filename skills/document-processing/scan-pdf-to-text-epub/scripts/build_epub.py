@@ -130,7 +130,8 @@ def clean_lines(
     known_titles: set[str],
 ) -> list[dict[str, Any]]:
     height = float(payload["pdf_height"])
-    patterns = [re.compile(pattern) for pattern in config.get("header_patterns", [])]
+    header_patterns = [re.compile(pattern) for pattern in config.get("header_patterns", [])]
+    footer_patterns = [re.compile(pattern) for pattern in config.get("footer_patterns", [])]
     cleaned: list[dict[str, Any]] = []
     for line in payload.get("lines", []):
         text = line["text"].strip()
@@ -144,7 +145,9 @@ def clean_lines(
         core = re.sub(r"^\d{1,4}|\d{1,4}$", "", value)
         if near_top and core in known_titles:
             continue
-        if near_top and any(pattern.search(text) for pattern in patterns):
+        if near_top and any(pattern.search(text) for pattern in header_patterns):
+            continue
+        if near_bottom and any(pattern.search(text) for pattern in footer_patterns):
             continue
         cleaned.append(line)
     return cleaned
@@ -240,8 +243,10 @@ def strip_opening(items: list[str | Visual], title: str, date: str) -> list[str 
                     result.insert(0, remainder)
                 return result
     title_value = compact(title)
+    opening = ""
     for index, text in positions[:4]:
-        if title_value and title_value in compact(text):
+        opening += compact(text)
+        if title_value and title_value in opening:
             return items[index + 1 :]
     return items
 

@@ -24,6 +24,7 @@ Use UTF-8 JSON. Coordinates are PDF points measured from the top-left corner. Ge
   "skip_pages": [6, 7, 8, 9],
   "running_headers": ["书名"],
   "header_patterns": [],
+  "footer_patterns": [],
   "note_patterns": [],
   "replacements": {"OCR错字": "正确文字"},
   "front_matter": [],
@@ -43,6 +44,7 @@ Use UTF-8 JSON. Coordinates are PDF points measured from the top-left corner. Ge
 - `text_checks`: strings or objects such as `{"page": 33, "contains": "附近正文"}`. The page is documentary; validation checks the text globally.
 - `forbidden_text`: distinctive OCR leakage that must not occur in body text.
 - `note_patterns`: regex patterns that identify page-bottom source notes to move below the article heading, for example `"\\*?这是(?:作者|编者)"`.
+- `header_patterns` / `footer_patterns`: reliable regexes for repeated running matter near the top or bottom edge. Keep them anchored so body text is not removed accidentally.
 
 ## Front Matter
 

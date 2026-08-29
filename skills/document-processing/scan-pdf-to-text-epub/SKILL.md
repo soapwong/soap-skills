@@ -74,6 +74,7 @@ Set:
 
 - `running_headers` for repeated book or article headers.
 - `header_patterns` only for reliable top-of-page regex patterns.
+- `footer_patterns` only for reliable bottom-of-page regex patterns.
 - `note_patterns` for source or provenance notes printed at page bottoms that should appear below an article heading.
 - `replacements` for deterministic OCR mistakes confirmed against the scan.
 - `skip_pages` for blank pages or scanned contents intentionally replaced by generated navigation.
