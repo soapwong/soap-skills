@@ -1,8 +1,8 @@
-# Book Configuration
+# 书籍配置
 
-Use UTF-8 JSON. Coordinates are PDF points measured from the top-left corner. Generate the initial file with `inspect_scan.py`; edit values, do not recreate the structure from memory.
+配置文件使用 UTF-8 JSON。程序读取的配置键必须保留英文；本文只将说明文字改为中文。坐标使用从页面左上角开始计算的 PDF 点数。先运行 `inspect_scan.py` 生成初始文件，再修改其中的值，不要凭记忆重新创建整个结构。
 
-## Top-Level Fields
+## 顶层字段
 
 ```json
 {
@@ -37,16 +37,16 @@ Use UTF-8 JSON. Coordinates are PDF points measured from the top-left corner. Ge
 }
 ```
 
-- `page_offset`: printed page = PDF page + offset. It affects page-break labels only.
-- `content_start_page` / `content_end_page`: inclusive PDF-page range available to generated sections.
-- `skip_pages`: omit these PDF pages from reflowable content.
-- `chunk_size`: fallback reading-order chunk size when `articles` is empty.
-- `text_checks`: strings or objects such as `{"page": 33, "contains": "附近正文"}`. The page is documentary; validation checks the text globally.
-- `forbidden_text`: distinctive OCR leakage that must not occur in body text.
-- `note_patterns`: regex patterns that identify page-bottom source notes to move below the article heading, for example `"\\*?这是(?:作者|编者)"`.
-- `header_patterns` / `footer_patterns`: reliable regexes for repeated running matter near the top or bottom edge. Keep them anchored so body text is not removed accidentally.
+- `page_offset`：印刷页码 = PDF 页序号 + 偏移量。它只影响分页标记显示的页码。
+- `content_start_page` / `content_end_page`：允许生成内容的 PDF 起止页，包含首尾页。
+- `skip_pages`：不写入可重排正文的 PDF 页面。
+- `chunk_size`：`articles` 为空时使用的备用分段页数。
+- `text_checks`：字符串，或类似 `{"page": 33, "contains": "附近正文"}` 的对象。页码只用于记录来源，校验时会在全书文字中查找指定内容。
+- `forbidden_text`：不得出现在正文中的独特 OCR 泄漏文字。
+- `note_patterns`：识别页底来源说明的正则表达式。匹配到的文字会移动到章节标题下方，例如 `"\\*?这是(?:作者|编者)"`。
+- `header_patterns` / `footer_patterns`：识别页面顶部或底部重复内容的可靠正则表达式。应尽量使用首尾锚点，避免误删正文。
 
-## Front Matter
+## 前置内容
 
 ```json
 {
@@ -57,9 +57,9 @@ Use UTF-8 JSON. Coordinates are PDF points measured from the top-left corner. Ge
 }
 ```
 
-Ensure `content_start_page` is no later than the first configured front-matter page.
+`content_start_page` 不得晚于第一个前置内容的起始页。
 
-## Articles
+## 正文章节
 
 ```json
 {
@@ -71,9 +71,9 @@ Ensure `content_start_page` is no later than the first configured front-matter p
 }
 ```
 
-`end_page` may be omitted. The builder then uses the page before the next article, or `content_end_page` for the last article. Keep articles in reading order.
+`end_page` 可以省略。省略时，构建器会使用下一章节起始页的前一页；最后一章则使用 `content_end_page`。章节必须按阅读顺序排列。
 
-## Visuals
+## 视觉内容
 
 ```json
 {
@@ -88,17 +88,17 @@ Ensure `content_start_page` is no later than the first configured front-matter p
 }
 ```
 
-- `candidate_id`: retain the inspector's ID. For a manually found uncaptioned visual, omit it.
-- `enabled`: only enabled visuals are built.
-- `id`: unique lowercase letters, digits, and hyphens.
-- `kind`: `figure` or `table`.
-- `region`: vertical exclusion range `[top, bottom]`, including the printed visual and caption.
-- `crop`: image box `[left, top, right, bottom]`, normally excluding the printed caption.
+- `candidate_id`：保留检查器生成的编号。人工发现且没有图题的视觉内容可以省略此字段。
+- `enabled`：只有启用的视觉内容才会进入构建结果。
+- `id`：唯一标识，只能使用小写英文字母、数字和连字符。
+- `kind`：使用 `figure` 或 `table`。
+- `region`：纵向排除范围 `[top, bottom]`，应包含印刷视觉内容及其图题。
+- `crop`：图片裁切框 `[left, top, right, bottom]`，通常不包含印刷图题。
 
-When two tables share a page, give each a separate non-overlapping region and crop. Keep regions ordered from top to bottom.
+同一页有两张表时，分别设置互不重叠的 `region` 和 `crop`，并按从上到下的顺序排列。
 
-## Candidate Coverage
+## 候选项覆盖
 
-The validator requires every ID in `inspection.json.visual_candidates` to appear either as an enabled visual's `candidate_id` or in `ignored_visual_candidates`. This prevents a detected figure from disappearing silently.
+校验器要求 `inspection.json.visual_candidates` 中的每个编号，都必须出现在已启用视觉内容的 `candidate_id` 中，或记录在 `ignored_visual_candidates` 中。这样可以防止自动检测到的图片被无声遗漏。
 
-False positives often come from prose such as “见表1”。Inspect the source page before ignoring one.
+误报经常来自“见表1”一类正文。忽略候选项前必须先检查源页面。

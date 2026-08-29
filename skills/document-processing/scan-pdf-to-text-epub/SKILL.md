@@ -1,128 +1,128 @@
 ---
 name: scan-pdf-to-text-epub
-description: Convert scanned or image-based PDF books, especially Chinese books, into reflowable EPUB 3 with searchable OCR text, a real navigation structure, and genuine figures, tables, diagrams, and photos preserved as cropped images. Use when asked to turn a scanned PDF into a text EPUB, repair an OCR EPUB that lost illustrations or leaked graph labels into body text, or repeatedly validate PDF-to-EPUB conversion quality. Do not use for fixed-layout page-image EPUB output.
+description: 将扫描版或图片型 PDF 书籍（尤其是中文书籍）转换为可重排的 EPUB 3，正文经过 OCR 后可搜索，并建立真实目录，同时把原书中的图、表、示意图和照片裁切后保留下来。适用于将扫描 PDF 转成文字 EPUB、修复插图丢失或图中文字混入正文的 OCR EPUB，以及反复检查 PDF 转 EPUB 的质量。不适用于以整页扫描图作为阅读内容的固定版式 EPUB。
 ---
 
-# Scan PDF To Text EPUB
+# 扫描 PDF 转文字 EPUB
 
-Produce a reflowable text EPUB while preserving only genuine visual content as images. Treat visual review and repeated validation as required work, not optional polish.
+生成可重排的文字 EPUB，只把真正有意义的视觉内容保留为图片。视觉复核和重复校验是必做步骤，不是可选的润色工作。
 
-## Runtime
+## 运行环境
 
-Use the bundled workspace Python when available. It must provide `pypdfium2`, `pdfplumber`, `Pillow`, `rapidocr_onnxruntime`, and preferably `ebooklib`. Call `codex_app__load_workspace_dependencies` when the Python path is unknown.
+优先使用工作区自带的 Python。环境必须提供 `pypdfium2`、`pdfplumber`、`Pillow`、`rapidocr_onnxruntime`，最好也提供 `ebooklib`。不知道 Python 路径时，调用 `codex_app__load_workspace_dependencies` 获取。
 
-Set these paths before running commands:
+运行命令前设置以下路径：
 
 ```text
-SKILL_DIR=<directory containing this SKILL.md>
-PYTHON=<workspace Python executable>
+SKILL_DIR=<包含本 SKILL.md 的目录>
+PYTHON=<工作区 Python 可执行文件>
 ```
 
-Read [references/config-schema.md](references/config-schema.md) before editing a book configuration.
+编辑书籍配置前，先阅读 [references/config-schema.md](references/config-schema.md)。
 
-## Workflow
+## 工作流程
 
-### 1. Prepare the scan
+### 1. 准备扫描文件
 
-Keep the source PDF unchanged. Create a dedicated work directory beside it.
+保持源 PDF 不变，并为本书建立独立的工作目录。
 
 ```powershell
 & $PYTHON "$SKILL_DIR\scripts\prepare_scan.py" $PDF --work-dir $WORK_DIR --ocr-mode auto
 ```
 
-Use the embedded text layer only when the script judges it usable. Let it select RapidOCR for a pure scan. Inspect the reported mode; never assume a visible scan has no hidden text layer.
+只有脚本判断内嵌文本层可用时才使用它。纯扫描文件交给脚本选择 RapidOCR。检查脚本报告的识别模式，不要因为页面看起来像扫描图就假定它没有隐藏文本层。
 
-### 2. Generate inspection artifacts
+### 2. 生成检查材料
 
 ```powershell
 & $PYTHON "$SKILL_DIR\scripts\inspect_scan.py" "$WORK_DIR\manifest.json" `
   --title $TITLE --author $AUTHOR --publisher $PUBLISHER --publication-date $DATE
 ```
 
-This creates:
+脚本会生成：
 
-- `inspection.json` with likely figure/table captions and article dates.
-- `book-config.json` as the per-book configuration.
-- `review/all-pages/` contact sheets for finding uncaptioned visuals.
-- `review/candidate-pages/` with caption boxes and PDF-coordinate grid lines.
+- `inspection.json`：可能的图表标题和文章日期。
+- `book-config.json`：本书专用配置。
+- `review/all-pages/`：用于发现无图题视觉内容的全书联系表。
+- `review/candidate-pages/`：带图题框和 PDF 坐标网格的候选页。
 
-### 3. Review the whole book
+### 3. 复核全书
 
-Inspect every all-page contact sheet, not only detected caption pages. Add diagrams, photos, maps, calligraphy, or other meaningful visuals that OCR caption matching missed.
+检查每一张全书联系表，不能只看自动检测到图题的页面。把 OCR 图题匹配漏掉的示意图、照片、地图、书法或其他有意义的视觉内容补进配置。
 
-For every detected visual candidate, do exactly one of these:
+每个自动检测到的视觉候选项必须采用以下一种处理方式：
 
-- Enable and configure it in `visuals`.
-- Record its `candidate_id` in `ignored_visual_candidates` with a defensible reason in working notes.
+- 在 `visuals` 中启用并完成配置。
+- 把它的 `candidate_id` 记录到 `ignored_visual_candidates`，并在工作笔记中写明合理的忽略原因。
 
-Build a real `articles` list from the printed contents and article-opening pages. Confirm title, date, start page, and inferred or explicit end page.
+根据印刷目录和各章起始页建立真实的 `articles` 列表，确认标题、日期、起始页，以及推断或明确指定的结束页。
 
-For each enabled visual:
+每个启用的视觉内容都要满足：
 
-- Set `region` to cover the printed visual plus its printed caption. Text inside this vertical range is excluded from reflowable body text.
-- Set `crop` to include the visual itself but exclude the printed caption. The EPUB supplies a clean semantic caption.
-- Keep adjacent body sentences outside `region`.
-- Use `kind: table` when the caption belongs above the image; use `kind: figure` when it belongs below.
-- Add nearby body sentences to `text_checks` so a bad boundary cannot silently delete them.
-- Add distinctive graph labels or axis-number runs to `forbidden_text` when they must not leak into paragraphs.
+- `region` 覆盖印刷图像及其印刷图题。此纵向范围内的文字会从可重排正文中排除。
+- `crop` 只包含视觉内容本身，通常不包含印刷图题；EPUB 会生成干净的语义化图注。
+- 相邻正文句子必须位于 `region` 之外。
+- 图题应显示在图片上方时使用 `kind: table`，应显示在图片下方时使用 `kind: figure`。
+- 把视觉内容附近的正文句子加入 `text_checks`，避免错误边界悄悄删掉正文。
+- 如果图中的独特标签、图例或坐标数字绝不能混入正文，把它们加入 `forbidden_text`。
 
-Use PDF-point coordinates shown on annotated candidate pages. Never use a whole-page crop. The builder rejects crops covering more than 75% of a page.
+坐标使用候选页上标注的 PDF 点数。禁止裁切整页；构建器会拒绝覆盖页面面积超过 75% 的裁切框。
 
-### 4. Configure text cleanup
+### 4. 配置文本清理
 
-Set:
+按需设置：
 
-- `running_headers` for repeated book or article headers.
-- `header_patterns` only for reliable top-of-page regex patterns.
-- `footer_patterns` only for reliable bottom-of-page regex patterns.
-- `note_patterns` for source or provenance notes printed at page bottoms that should appear below an article heading.
-- `replacements` for deterministic OCR mistakes confirmed against the scan.
-- `skip_pages` for blank pages or scanned contents intentionally replaced by generated navigation.
-- `front_matter` for publication notes, prefaces, or other sections that should remain in reading order.
-- `page_offset` when printed page labels differ from PDF page numbers.
+- `running_headers`：重复出现的书名或文章页眉。
+- `header_patterns`：只匹配可靠页眉的正则表达式。
+- `footer_patterns`：只匹配可靠页脚的正则表达式。
+- `note_patterns`：识别页底来源或出处说明，并将其移动到章节标题下方。
+- `replacements`：已经对照扫描页确认无误的固定 OCR 错字替换。
+- `skip_pages`：空白页，或已由生成目录替代的扫描目录页。
+- `front_matter`：需要按阅读顺序保留的出版说明、序言等前置内容。
+- `page_offset`：印刷页码与 PDF 页序号之间的偏移量。
 
-Do not make speculative OCR corrections. Compare every replacement against the source image.
+不要猜测性修改 OCR 文字。每一项替换都必须与源扫描页核对。
 
-### 5. Build
+### 5. 构建
 
 ```powershell
 & $PYTHON "$SKILL_DIR\scripts\build_epub.py" "$WORK_DIR\book-config.json"
 & $PYTHON "$SKILL_DIR\scripts\review_visuals.py" "$WORK_DIR\book-config.json"
 ```
 
-The build must produce both EPUB and companion TXT files. Review every generated-visual contact sheet. Open individual crops when labels, borders, legends, or neighboring body lines are close to an edge.
+构建结果必须同时包含 EPUB 和配套 TXT。检查每一张生成视觉联系表；如果标签、边框、图例或相邻正文靠近裁切边缘，还要单独打开该图片检查。
 
-Adjust configuration and rebuild until all crops are complete and contain no unrelated body text.
+反复调整配置并重新构建，直到所有图片完整，且没有夹带无关正文。
 
-### 6. Validate repeatedly
+### 6. 反复校验
 
 ```powershell
 & $PYTHON "$SKILL_DIR\scripts\validate_epub.py" "$WORK_DIR\book-config.json"
 ```
 
-Run validation after every boundary or text-cleanup change and once more after the final rebuild. Do not report completion unless it passes.
+每次修改图片边界或文本清理规则后都要运行校验，最终重建后再运行一次。校验不通过时不得报告完成。
 
-The validator checks:
+校验器会检查：
 
-- EPUB ZIP ordering and integrity.
-- XML/XHTML parsing, manifest, spine, links, navigation, and metadata.
-- Exact reviewed visual count, captions, alt text, PNG validity, and absence of page-sized images.
-- Every detected candidate being embedded or explicitly ignored.
-- Article titles and dates.
-- EPUB body and companion TXT equivalence.
-- Required text, forbidden diagram-label leakage, sampled source-page text, and independent `ebooklib` parsing when available.
+- EPUB ZIP 文件顺序和完整性。
+- XML/XHTML 解析、清单、书脊、链接、导航和元数据。
+- 视觉内容数量、图注、替代文本、PNG 有效性，以及是否存在整页图片。
+- 每个检测候选项是否已嵌入或明确忽略。
+- 章节标题和日期。
+- EPUB 正文与配套 TXT 是否一致。
+- 必须保留的文字、禁止泄漏的图内文字、源页面抽样文字；环境可用时还会通过独立的 `ebooklib` 解析。
 
-## Quality Gates
+## 质量门槛
 
-Complete the task only when all conditions hold:
+只有同时满足以下条件才算完成：
 
-1. Body text is selectable, searchable, and reflowable.
-2. Whole scanned pages are not used as reading content.
-3. Genuine figures, tables, diagrams, and photos are preserved as local crops.
-4. Figure axes, legends, and table cells do not appear as loose body paragraphs.
-5. Body sentences adjacent to visuals remain searchable.
-6. Navigation uses real section or article titles.
-7. Generated crops have been visually inspected at least twice: overview, then individual risky crops.
-8. The final validator passes after the last build.
+1. 正文可选择、可搜索、可重排。
+2. 阅读内容不使用整页扫描图。
+3. 原书中真正的图、表、示意图和照片都以本地裁切图片保留。
+4. 坐标轴、图例和表格单元格文字不会散落成正文段落。
+5. 视觉内容相邻的正文句子仍可搜索。
+6. 导航使用真实的章节或文章标题。
+7. 生成图片至少经过两轮视觉检查：先看总览，再单独检查高风险裁切。
+8. 最终重建后的校验通过。
 
-Retain intermediate pages, OCR data, configuration, contact sheets, and validators unless the user asks to remove them. They are the audit trail for future corrections.
+除非用户要求删除，否则保留中间页面、OCR 数据、配置、联系表和校验材料。它们是以后修正问题所需的审计记录。
