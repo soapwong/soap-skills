@@ -2,7 +2,7 @@
 
 [![Validate skills](https://github.com/soapwong/codex-skills-library/actions/workflows/validate-skills.yml/badge.svg)](https://github.com/soapwong/codex-skills-library/actions/workflows/validate-skills.yml)
 
-一个私有的个人 Agent Skills 库，用于沉淀可复用的投资研究、内容处理、文档转换和知识学习工作流。每个 Skill 都采用开放的 [Agent Skills 规范](https://agentskills.io/specification)及 `SKILL.md` 目录格式，可以单独安装、更新和版本管理。
+一个公开的个人 Agent Skills 库，用于沉淀可复用的投资研究、内容处理、文档转换和知识学习工作流。每个 Skill 都采用开放的 [Agent Skills 规范](https://agentskills.io/specification)及 `SKILL.md` 目录格式，可以单独安装、更新和版本管理。
 
 这里保存的是方法、约束和输出框架，不包含研报原文、付费文章全文、客户资料或访问凭据。
 
@@ -12,7 +12,7 @@
 
 > [跨 Agent 与跨平台使用指南](docs/agent-usage-guide.md)
 
-在已取得本仓库访问权限的 Codex 环境中，可以直接告诉它要安装的私有仓库路径：
+在 Codex 中，可以直接告诉它要安装的公开仓库路径：
 
 ```text
 请从 GitHub 仓库 soapwong/codex-skills-library 安装
@@ -157,13 +157,13 @@ git clone git@github.com:soapwong/codex-skills-library.git
 
 仓库地址：<https://github.com/soapwong/codex-skills-library>
 
-这是私有仓库。HTTPS 克隆需要本机已通过 GitHub CLI、Git Credential Manager 或个人访问令牌完成认证；SSH 方式需要已授权的 GitHub 账号和 SSH 密钥。
+仓库公开可读，HTTPS 克隆不需要 GitHub 登录。SSH 方式需要本机已经配置 GitHub SSH 密钥。
 
 ## 使用与安装
 
 ### 让 Codex 从 GitHub 安装
 
-在 Codex 所在环境已经登录并获准访问本仓库时，可以直接提供私有仓库和 Skill 路径：
+可以直接告诉 Codex 公开仓库和 Skill 路径：
 
 ```text
 请从 GitHub 仓库 soapwong/codex-skills-library 的
@@ -239,7 +239,7 @@ GitHub Actions 会在 push 和 pull request 时重复执行校验。
 
 ## 许可
 
-仓库当前未附统一的开源许可证。私有存储不改变内容的版权归属；除非具体文件另有说明，相关权利由仓库所有者保留。外部参考内容不属于本仓库的授权范围。
+仓库当前未附统一的开源许可证。公开可见不等于授予复制、修改、再分发或商用许可；除非具体文件另有说明，相关权利由仓库所有者保留。外部参考内容不属于本仓库的授权范围。
 
 ## 维护原则
 
