@@ -7,38 +7,40 @@ import json
 import posixpath
 import re
 import sys
-import uuid
 import zipfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from PIL import Image, ImageOps
+
+from epub_publication import (
+    Publication,
+    isbn_onix_identifier_type,
+    normalize_publication,
+)
+from text_flow import FlowGroup, PageFlow, build_page_flow
+from visual_geometry import NormalizedVisual, line_is_excluded, normalize_visuals
 
 
 SENTENCE_END = re.compile(r"[。！？；：]([”’）】》〕])?$")
 
 
-@dataclass(frozen=True)
-class Visual:
-    id: str
-    kind: str
-    page: int
-    caption: str
-    region_top: float
-    region_bottom: float
-    crop: tuple[float, float, float, float]
-
-    @property
-    def file(self) -> str:
-        return f"visual-{self.id}.png"
+Visual = NormalizedVisual
 
 
 @dataclass
 class Segment:
     text: str
     source_page: int | None = None
+
+
+@dataclass(frozen=True)
+class TextItem:
+    text: str
+    starts_paragraph: bool
+    kind: str = "paragraph"
 
 
 @dataclass
@@ -87,41 +89,212 @@ def normalize_text(text: str, replacements: dict[str, str]) -> str:
     return text.strip()
 
 
-def is_heading(text: str) -> bool:
+def is_structured_heading(text: str) -> bool:
     value = compact(text)
     if not value:
         return False
-    if len(value) <= 18 and not re.search(r"[，。？！；：]", value):
+    if re.fullmatch(
+        r"[（(]?(?:19|20)\d{2}年(?:\d{1,2}月(?:\d{1,2}日)?)?[）)]?",
+        value,
+    ):
         return True
     if re.fullmatch(r"\d+(?:\.\s*\d+)+\s*.+", text) and len(value) <= 50:
+        return True
+    if (
+        re.match(r"^\d+[.、]\s*.+", value)
+        and len(value) <= 18
+        and not re.search(r"[，,。！？；：]", value)
+    ):
         return True
     if re.fullmatch(r"[（(][一二三四五六七八九十]+[）)].+", value) and len(value) <= 50:
         return True
     if re.match(r"^[一二三四五六七八九十]+、", value) and len(value) <= 55:
         return True
+    if (
+        re.match(
+            r"^第[0-9一二三四五六七八九十百]+[章节篇卷部](?!是|为|讲|说|的|中|里)",
+            value,
+        )
+        and len(value) <= 55
+        and not re.search(r"[，,。！？；]", value)
+    ):
+        return True
     return False
 
 
-def paragraphize(lines: list[dict[str, Any]], replacements: dict[str, str]) -> list[str]:
-    paragraphs: list[str] = []
+def _quantile(values: list[float], fraction: float) -> float:
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * fraction
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    weight = position - lower
+    return ordered[lower] * (1 - weight) + ordered[upper] * weight
+
+
+def _heading_candidates(prepared: list[tuple[dict[str, Any], str]]) -> set[int]:
+    if not prepared:
+        return set()
+
+    heights = [float(line["y1"]) - float(line["y0"]) for line, _ in prepared]
+    typical_height = median(heights)
+    if typical_height <= 0:
+        return {
+            index
+            for index, (_, text) in enumerate(prepared)
+            if is_structured_heading(text)
+        }
+
+    body_left = _quantile([float(line["x0"]) for line, _ in prepared], 0.25)
+    body_right = _quantile([float(line["x1"]) for line, _ in prepared], 0.75)
+    body_center = (body_left + body_right) / 2
+    gaps = [
+        max(0.0, float(next_line["y0"]) - float(line["y1"]))
+        for (line, _), (next_line, _) in zip(prepared, prepared[1:])
+    ]
+    typical_gap = _quantile(gaps, 0.25) if gaps else 0.0
+    gap_threshold = max(
+        typical_height * 0.75,
+        min(typical_gap * 1.8, typical_height * 1.5),
+    )
+    candidates: set[int] = set()
+
+    for index, (line, text) in enumerate(prepared):
+        if is_structured_heading(text):
+            candidates.add(index)
+            continue
+        value = compact(text)
+        if not value or len(value) > 80 or re.search(r"[。？！；：]", value):
+            continue
+        if re.search(r"[，、,]", value) and (
+            len(value) > 18 or value.endswith(("，", "、", ","))
+        ):
+            continue
+
+        left_inset = float(line["x0"]) - body_left
+        right_inset = body_right - float(line["x1"])
+        line_center = (float(line["x0"]) + float(line["x1"])) / 2
+        centered = (
+            left_inset >= typical_height * 0.75
+            and right_inset >= typical_height * 0.75
+            and abs(line_center - body_center) <= typical_height
+        )
+        taller = float(line["y1"]) - float(line["y0"]) >= typical_height * 1.15
+        before_gap = (
+            float(line["y0"]) - float(prepared[index - 1][0]["y1"])
+            if index > 0
+            else 0.0
+        )
+        after_gap = (
+            float(prepared[index + 1][0]["y0"]) - float(line["y1"])
+            if index + 1 < len(prepared)
+            else 0.0
+        )
+        before_isolated = index > 0 and before_gap >= gap_threshold
+        after_isolated = index + 1 < len(prepared) and after_gap >= gap_threshold
+        isolated = before_isolated or after_isolated
+        strongly_isolated = (
+            (before_isolated and after_isolated)
+            or (index == 0 and after_isolated)
+            or (index + 1 == len(prepared) and before_isolated)
+        )
+        if strongly_isolated or sum((centered, taller, isolated)) >= 2:
+            candidates.add(index)
+    return candidates
+
+
+def paragraphize(
+    lines: list[dict[str, Any]], replacements: dict[str, str]
+) -> list[TextItem]:
+    paragraphs: list[TextItem] = []
     current: list[str] = []
-    for line in sorted(lines, key=lambda item: (item["y0"], item["x0"])):
+    current_starts_paragraph = False
+    prepared: list[tuple[dict[str, Any], str]] = []
+    for line in lines:
         text = normalize_text(line["text"], replacements)
         if not text:
             continue
-        if is_heading(text):
+        prepared.append((line, text))
+
+    heading_candidates = _heading_candidates(prepared)
+    indentation_candidates, first_line_indented = _indentation_analysis(
+        prepared, heading_candidates
+    )
+    indentation_mode = bool(indentation_candidates)
+    for index, (line, text) in enumerate(prepared):
+        if index in heading_candidates:
             if current:
-                paragraphs.append(normalize_text("".join(current), replacements))
+                paragraphs.append(
+                    TextItem(
+                        normalize_text("".join(current), replacements),
+                        current_starts_paragraph,
+                    )
+                )
                 current = []
-            paragraphs.append(text)
+            paragraphs.append(TextItem(text, True, "heading"))
             continue
+        if indentation_mode and index in indentation_candidates:
+            if current:
+                paragraphs.append(
+                    TextItem(
+                        normalize_text("".join(current), replacements),
+                        current_starts_paragraph,
+                    )
+                )
+                current = []
+            current_starts_paragraph = True
+            current.append(text)
+            continue
+        if not current:
+            current_starts_paragraph = bool(paragraphs) or first_line_indented
         current.append(text)
-        if SENTENCE_END.search(text):
-            paragraphs.append(normalize_text("".join(current), replacements))
+        if not indentation_mode and SENTENCE_END.search(text):
+            paragraphs.append(
+                TextItem(
+                    normalize_text("".join(current), replacements),
+                    current_starts_paragraph,
+                )
+            )
             current = []
     if current:
-        paragraphs.append(normalize_text("".join(current), replacements))
-    return [paragraph for paragraph in paragraphs if paragraph]
+        paragraphs.append(
+            TextItem(
+                normalize_text("".join(current), replacements),
+                current_starts_paragraph,
+            )
+        )
+    return [paragraph for paragraph in paragraphs if paragraph.text]
+
+
+def _indentation_analysis(
+    prepared: list[tuple[dict[str, Any], str]],
+    heading_candidates: set[int],
+) -> tuple[set[int], bool]:
+    body = [
+        (index, line)
+        for index, (line, _) in enumerate(prepared)
+        if index not in heading_candidates
+    ]
+    if not body:
+        return set(), False
+
+    typical_height = median(float(line["y1"]) - float(line["y0"]) for _, line in body)
+    if typical_height <= 0:
+        return set(), False
+
+    baseline = min(float(line["x0"]) for _, line in body)
+    baseline_tolerance = typical_height * 0.25
+    baseline_count = sum(
+        float(line["x0"]) <= baseline + baseline_tolerance for _, line in body
+    )
+    observed_candidates = {
+        index
+        for index, line in body
+        if float(line["x0"]) - baseline >= typical_height * 0.75
+    }
+    first_line_indented = body[0][0] in observed_candidates and baseline_count >= 2
+    if len(observed_candidates) < 2 or baseline_count < 2:
+        return set(), first_line_indented
+    return observed_candidates, first_line_indented
 
 
 def clean_lines(
@@ -133,68 +306,193 @@ def clean_lines(
     header_patterns = [re.compile(pattern) for pattern in config.get("header_patterns", [])]
     footer_patterns = [re.compile(pattern) for pattern in config.get("footer_patterns", [])]
     cleaned: list[dict[str, Any]] = []
+    running_headers = {compact(item) for item in config.get("running_headers", [])}
     for line in payload.get("lines", []):
         text = line["text"].strip()
         value = compact(text)
         if not value:
             continue
-        near_top = float(line["y0"]) < height * 0.14
-        near_bottom = float(line["y1"]) > height * 0.91
+        y0 = float(line["y0"])
+        y1 = float(line["y1"])
+        near_top = y0 < height * 0.14
+        near_bottom = y1 > height * 0.91
+        midpoint = (y0 + y1) / 2
+        configured_top = midpoint <= height * 0.15
+        configured_bottom = midpoint >= height * 0.85
         if re.fullmatch(r"\d{1,4}", value) and (near_top or near_bottom):
             continue
         core = re.sub(r"^\d{1,4}|\d{1,4}$", "", value)
         if near_top and core in known_titles:
             continue
-        if near_top and any(pattern.search(text) for pattern in header_patterns):
+        if configured_top and core in running_headers:
             continue
-        if near_bottom and any(pattern.search(text) for pattern in footer_patterns):
+        if configured_top and any(pattern.search(text) for pattern in header_patterns):
+            continue
+        if configured_bottom and any(pattern.search(text) for pattern in footer_patterns):
             continue
         cleaned.append(line)
     return cleaned
 
 
 def parse_visuals(config: dict[str, Any], pages: dict[int, dict[str, Any]]) -> list[Visual]:
-    visuals: list[Visual] = []
-    seen: set[str] = set()
-    for item in config.get("visuals", []):
-        if not item.get("enabled", False):
+    return normalize_visuals(config, pages)
+
+
+def _visual_group_indices(page_flow: PageFlow, visual: Visual) -> tuple[int, ...]:
+    column_groups = [
+        (index, group)
+        for index, group in enumerate(page_flow.groups)
+        if group.role == "column"
+    ]
+    if len(column_groups) == 1:
+        return (column_groups[0][0],)
+
+    return tuple(
+        index
+        for index, group in column_groups
+        if _group_vertical_start(page_flow, index)
+        <= visual.anchor_y
+        < _group_vertical_end(page_flow, index)
+        if _horizontal_overlap(group, visual.crop.left, visual.crop.right) > 0
+    )
+
+
+def _group_vertical_start(page_flow: PageFlow, group_index: int) -> float:
+    for group in reversed(page_flow.groups[:group_index]):
+        if group.role != "column":
+            return max(line.y1 for line in group.lines)
+    return 0.0
+
+
+def _group_vertical_end(page_flow: PageFlow, group_index: int) -> float:
+    for group in page_flow.groups[group_index + 1 :]:
+        if group.role != "column":
+            return min(line.y0 for line in group.lines)
+    return float("inf")
+
+
+def _horizontal_overlap(group: FlowGroup, left: float, right: float) -> float:
+    group_left = min(line.x0 for line in group.lines)
+    group_right = max(line.x1 for line in group.lines)
+    return max(0.0, min(right, group_right) - max(left, group_left))
+
+
+def _lines_in_band(
+    lines: tuple[dict[str, Any], ...], start_y: float, end_y: float
+) -> list[dict[str, Any]]:
+    return [
+        line
+        for line in lines
+        if start_y <= (float(line["y0"]) + float(line["y1"])) / 2 < end_y
+    ]
+
+
+def _group_items(
+    lines: tuple[dict[str, Any], ...],
+    visuals: list[Visual],
+    replacements: dict[str, str],
+    start_y: float = 0.0,
+    end_y: float = float("inf"),
+) -> list[TextItem | Visual]:
+    result: list[TextItem | Visual] = []
+    cursor = start_y
+    for visual in visuals:
+        if not start_y <= visual.anchor_y < end_y:
             continue
-        visual_id = item["id"]
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", visual_id):
-            raise ValueError(f"Invalid visual id: {visual_id}")
-        if visual_id in seen:
-            raise ValueError(f"Duplicate visual id: {visual_id}")
-        seen.add(visual_id)
-        if item.get("kind") not in {"figure", "table"}:
-            raise ValueError(f"Invalid visual kind for {visual_id}")
-        region = item.get("region", [])
-        crop = item.get("crop", [])
-        if len(region) != 2 or any(value is None for value in region):
-            raise ValueError(f"Review and set text region for {visual_id}")
-        if len(crop) != 4 or any(value is None for value in crop):
-            raise ValueError(f"Review and set crop box for {visual_id}")
-        page = int(item["page"])
-        if page not in pages:
-            raise ValueError(f"Visual page does not exist: {visual_id} page {page}")
-        page_width = float(pages[page]["pdf_width"])
-        page_height = float(pages[page]["pdf_height"])
-        left, top, right, bottom = (float(value) for value in crop)
-        if not (0 <= left < right <= page_width and 0 <= top < bottom <= page_height):
-            raise ValueError(f"Crop is outside the page for {visual_id}")
-        if ((right - left) * (bottom - top)) / (page_width * page_height) > 0.75:
-            raise ValueError(f"Crop is page-sized for {visual_id}; whole-page images are forbidden")
-        visuals.append(
-            Visual(
-                visual_id,
-                item["kind"],
-                page,
-                item["caption"].strip(),
-                float(region[0]),
-                float(region[1]),
-                (left, top, right, bottom),
+        band = _lines_in_band(lines, cursor, visual.anchor_y)
+        result.extend(paragraphize(band, replacements))
+        result.append(visual)
+        cursor = visual.anchor_y
+    final_band = _lines_in_band(lines, cursor, end_y)
+    result.extend(paragraphize(final_band, replacements))
+    return result
+
+
+def _legacy_banded_page_items(
+    filtered_lines: list[dict[str, Any]],
+    visuals: list[Visual],
+    replacements: dict[str, str],
+) -> list[TextItem | Visual]:
+    ordered_lines = tuple(
+        line
+        for _, line in sorted(
+            enumerate(filtered_lines),
+            key=lambda item: (
+                float(item[1]["y0"]),
+                float(item[1]["x0"]),
+                item[0],
+            ),
+        )
+    )
+    result: list[TextItem | Visual] = []
+    cursor = 0.0
+    for visual in visuals:
+        band = _lines_in_band(ordered_lines, cursor, visual.anchor_y)
+        result.extend(paragraphize(band, replacements))
+        result.append(visual)
+        cursor = visual.anchor_y
+    final_band = _lines_in_band(ordered_lines, cursor, float("inf"))
+    result.extend(paragraphize(final_band, replacements))
+    return result
+
+
+def _assemble_page_items(
+    page_flow: PageFlow,
+    lines: list[dict[str, Any]],
+    visuals: list[Visual],
+    replacements: dict[str, str],
+) -> list[TextItem | Visual]:
+    grouped_lines = tuple(
+        tuple(lines[line.source_index] for line in group.lines)
+        for group in page_flow.groups
+    )
+    placements = [_visual_group_indices(page_flow, visual) for visual in visuals]
+    if any(not indices for indices in placements):
+        return _legacy_banded_page_items(lines, visuals, replacements)
+
+    visuals_by_group: dict[int, list[Visual]] = {
+        index: [] for index in range(len(page_flow.groups))
+    }
+    spanning_visuals: list[Visual] = []
+    for visual, indices in zip(visuals, placements, strict=True):
+        if len(indices) == 1:
+            visuals_by_group[indices[0]].append(visual)
+        else:
+            spanning_visuals.append(visual)
+
+    spanning_anchors = {visual.anchor_y for visual in spanning_visuals}
+    if any(
+        visual.anchor_y in spanning_anchors
+        for group_visuals in visuals_by_group.values()
+        for visual in group_visuals
+    ):
+        return _legacy_banded_page_items(lines, visuals, replacements)
+
+    result: list[TextItem | Visual] = []
+    start_y = 0.0
+    for spanning_visual in spanning_visuals:
+        for index, group_lines in enumerate(grouped_lines):
+            result.extend(
+                _group_items(
+                    group_lines,
+                    visuals_by_group[index],
+                    replacements,
+                    start_y,
+                    spanning_visual.anchor_y,
+                )
+            )
+        result.append(spanning_visual)
+        start_y = spanning_visual.anchor_y
+    for index, group_lines in enumerate(grouped_lines):
+        result.extend(
+            _group_items(
+                group_lines,
+                visuals_by_group[index],
+                replacements,
+                start_y,
             )
         )
-    return sorted(visuals, key=lambda visual: (visual.page, visual.region_top))
+    return result
 
 
 def page_items(
@@ -203,34 +501,27 @@ def page_items(
     visuals: list[Visual],
     config: dict[str, Any],
     known_titles: set[str],
-) -> list[str | Visual]:
+) -> list[TextItem | Visual]:
     lines = clean_lines(payload, config, known_titles)
+    page_visuals = [item for item in visuals if item.page == page_number]
+    lines = [line for line in lines if not line_is_excluded(line, page_visuals)]
+    page_flow = build_page_flow(payload["pdf_width"], payload["pdf_height"], lines)
     replacements = config.get("replacements", {})
-    result: list[str | Visual] = []
-    cursor = 0.0
-    for visual in [item for item in visuals if item.page == page_number]:
-        band = [
-            line
-            for line in lines
-            if cursor <= (float(line["y0"]) + float(line["y1"])) / 2 < visual.region_top
-        ]
-        result.extend(paragraphize(band, replacements))
-        result.append(visual)
-        cursor = visual.region_bottom
-    final_band = [
-        line
-        for line in lines
-        if cursor <= (float(line["y0"]) + float(line["y1"])) / 2
+    return _assemble_page_items(page_flow, lines, page_visuals, replacements)
+
+
+def strip_opening(
+    items: list[TextItem | Visual], title: str, date: str
+) -> list[TextItem | Visual]:
+    positions = [
+        (index, item)
+        for index, item in enumerate(items[:10])
+        if isinstance(item, TextItem)
     ]
-    result.extend(paragraphize(final_band, replacements))
-    return result
-
-
-def strip_opening(items: list[str | Visual], title: str, date: str) -> list[str | Visual]:
-    positions = [(index, item) for index, item in enumerate(items[:10]) if isinstance(item, str)]
     if date:
         year_match = re.search(r"(?:19|20)\d{2}", date)
-        for index, text in positions:
+        for index, item in positions:
+            text = item.text
             if (date and compact(date) in compact(text)) or (
                 year_match and year_match.group(0) in text
             ):
@@ -240,23 +531,23 @@ def strip_opening(items: list[str | Visual], title: str, date: str) -> list[str 
                     remainder = text[close + 1 :].strip()
                 result = items[index + 1 :]
                 if remainder:
-                    result.insert(0, remainder)
+                    result.insert(0, TextItem(remainder, True))
                 return result
     title_value = compact(title)
     opening = ""
-    for index, text in positions[:4]:
-        opening += compact(text)
+    for index, item in positions[:4]:
+        opening += compact(item.text)
         if title_value and title_value in opening:
             return items[index + 1 :]
     return items
 
 
-def block_kind(text: str) -> str:
-    return "heading" if is_heading(text) else "paragraph"
-
-
-def can_merge(previous: Block, text: str) -> bool:
-    return previous.kind == "paragraph" and block_kind(text) == "paragraph" and not SENTENCE_END.search(previous.text)
+def can_merge(previous: Block, item: TextItem) -> bool:
+    return (
+        previous.kind == "paragraph"
+        and item.kind == "paragraph"
+        and not SENTENCE_END.search(previous.text)
+    )
 
 
 def split_note(text: str, patterns: list[re.Pattern[str]]) -> tuple[str, list[str]]:
@@ -273,7 +564,7 @@ def split_note(text: str, patterns: list[re.Pattern[str]]) -> tuple[str, list[st
 def make_blocks(
     start_page: int,
     end_page: int,
-    page_content: dict[int, list[str | Visual]],
+    page_content: dict[int, list[TextItem | Visual]],
     skip_pages: set[int],
     strip_first: bool,
     title: str,
@@ -294,15 +585,20 @@ def make_blocks(
                 blocks.append(Block("visual", visual=item, source_page=page_number if first else None))
                 first = False
                 continue
-            text, extracted_notes = split_note(item.strip(), note_patterns)
+            text, extracted_notes = split_note(item.text.strip(), note_patterns)
             notes.extend(extracted_notes)
             if not text:
                 continue
             segment = Segment(text, page_number if first else None)
-            if first and blocks and can_merge(blocks[-1], text):
+            if (
+                first
+                and blocks
+                and not item.starts_paragraph
+                and can_merge(blocks[-1], item)
+            ):
                 blocks[-1].segments.append(segment)
             else:
-                blocks.append(Block(block_kind(text), [segment]))
+                blocks.append(Block(item.kind, [segment]))
             first = False
     return blocks, notes
 
@@ -383,7 +679,7 @@ def contents_document(documents: list[Document]) -> Document:
 
 def xhtml_document(document: Document, language: str) -> str:
     return f"""<?xml version='1.0' encoding='utf-8'?>
-<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops' lang='{html.escape(language)}' xml:lang='{html.escape(language)}'>
+<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops' lang='{html.escape(language, quote=True)}' xml:lang='{html.escape(language, quote=True)}'>
 <head><title>{html.escape(document.title)}</title><link rel='stylesheet' href='style.css' type='text/css'/></head>
 <body epub:type='{html.escape(document.epub_type)}'>{document.body}</body>
 </html>"""
@@ -401,13 +697,13 @@ def crop_visuals(
             source = source.convert("RGB")
             scale_x = source.width / float(page["pdf_width"])
             scale_y = source.height / float(page["pdf_height"])
-            left, top, right, bottom = visual.crop
+            crop = visual.crop
             cropped = source.crop(
                 (
-                    round(left * scale_x),
-                    round(top * scale_y),
-                    round(right * scale_x),
-                    round(bottom * scale_y),
+                    round(crop.left * scale_x),
+                    round(crop.top * scale_y),
+                    round(crop.right * scale_x),
+                    round(crop.bottom * scale_y),
                 )
             )
             grayscale = cropped.convert("L")
@@ -433,13 +729,15 @@ def crop_visuals(
 
 def write_epub(
     output: Path,
-    metadata: dict[str, str],
+    publication: Publication,
     documents: list[Document],
     visual_assets: dict[str, bytes],
 ) -> None:
-    language = metadata.get("language", "zh-CN")
-    book_id = f"urn:uuid:{uuid.uuid4()}"
-    modified = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    language = publication.language
+    cover = publication.cover
+    if cover is not None and cover.filename in visual_assets:
+        raise ValueError(f"publication cover collides with visual asset: {cover.filename}")
+
     manifest_documents = "\n".join(
         f"<item id='doc-{index:03d}' href='{document.file}' media-type='application/xhtml+xml'/>"
         for index, document in enumerate(documents, start=1)
@@ -462,81 +760,221 @@ def write_epub(
         if document.is_article
     )
     nav = f"""<?xml version='1.0' encoding='utf-8'?>
-<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops' lang='{language}' xml:lang='{language}'>
+<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops' lang='{html.escape(language, quote=True)}' xml:lang='{html.escape(language, quote=True)}'>
 <head><title>目录</title><link rel='stylesheet' href='style.css' type='text/css'/></head>
-<body><nav epub:type='toc' id='toc'><h1>目录</h1><ol>
+<body><nav epub:type='toc' id='toc' class='toc'><h1>目录</h1><ol>
 <li><span>前置内容</span><ol>{front}</ol></li><li><span>正文</span><ol>{articles}</ol></li>
 </ol></nav></body></html>"""
+    cover_item = ""
+    cover_document_item = ""
+    cover_spine_item = ""
+    cover_document = None
+    if cover is not None:
+        cover_href = f"images/{html.escape(cover.filename, quote=True)}"
+        cover_item = (
+            f"<item id='cover-image' href='{cover_href}' "
+            f"media-type='{cover.media_type}' properties='cover-image'/>"
+        )
+        if cover.visible:
+            cover_document_item = (
+                "<item id='cover' href='cover.xhtml' "
+                "media-type='application/xhtml+xml'/>"
+            )
+            cover_spine_item = "<itemref idref='cover'/>"
+            cover_document = f"""<?xml version='1.0' encoding='utf-8'?>
+<html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops' lang='{html.escape(language, quote=True)}' xml:lang='{html.escape(language, quote=True)}'>
+<head><title>{html.escape(cover.alt)}</title><link rel='stylesheet' href='style.css' type='text/css'/></head>
+<body epub:type='cover' class='cover-page'><img class='cover-image' src='{cover_href}' alt='{html.escape(cover.alt, quote=True)}'/></body>
+</html>"""
     nav_points = "".join(
         f"<navPoint id='nav-{index:03d}' playOrder='{index}'><navLabel><text>{html.escape(document.title)}</text></navLabel><content src='{document.file}'/></navPoint>"
         for index, document in enumerate(documents, start=1)
     )
+    ncx_creator = publication.creator or ""
     ncx = f"""<?xml version='1.0' encoding='utf-8'?>
-<ncx xmlns='http://www.daisy.org/z3986/2005/ncx/' version='2005-1'><head><meta name='dtb:uid' content='{book_id}'/></head>
-<docTitle><text>{html.escape(metadata['title'])}</text></docTitle><docAuthor><text>{html.escape(metadata.get('creator', ''))}</text></docAuthor><navMap>{nav_points}</navMap></ncx>"""
-    optional_metadata = ""
-    if metadata.get("publisher"):
-        optional_metadata += f"<dc:publisher>{html.escape(metadata['publisher'])}</dc:publisher>"
-    if metadata.get("date"):
-        optional_metadata += f"<dc:date>{html.escape(metadata['date'])}</dc:date>"
+<ncx xmlns='http://www.daisy.org/z3986/2005/ncx/' version='2005-1'><head><meta name='dtb:uid' content='{html.escape(publication.identifier, quote=True)}'/></head>
+<docTitle><text>{html.escape(publication.title)}</text></docTitle><docAuthor><text>{html.escape(ncx_creator)}</text></docAuthor><navMap>{nav_points}</navMap></ncx>"""
+    metadata_items = [
+        f"<dc:identifier id='bookid'>{html.escape(publication.identifier)}</dc:identifier>",
+        f"<dc:title>{html.escape(publication.title)}</dc:title>",
+    ]
+    if publication.creator:
+        metadata_items.append(
+            f"<dc:creator id='creator'>{html.escape(publication.creator)}</dc:creator>"
+        )
+    metadata_items.append(f"<dc:language>{html.escape(language)}</dc:language>")
+    if publication.publisher:
+        metadata_items.append(f"<dc:publisher>{html.escape(publication.publisher)}</dc:publisher>")
+    if publication.date:
+        metadata_items.append(f"<dc:date>{html.escape(publication.date)}</dc:date>")
+    if publication.isbn:
+        identifier_type = isbn_onix_identifier_type(publication.isbn)
+        metadata_items.append(
+            f"<dc:identifier id='isbn'>{html.escape(publication.isbn)}</dc:identifier>"
+        )
+        metadata_items.append(
+            "<meta refines='#isbn' property='identifier-type' "
+            f"scheme='onix:codelist5'>{identifier_type}</meta>"
+        )
+    if publication.source_identifier:
+        metadata_items.append(
+            f"<dc:source>{html.escape(publication.source_identifier)}</dc:source>"
+        )
+    for index, contributor in enumerate(publication.contributors, start=1):
+        contributor_id = f"contributor-{index:03d}"
+        metadata_items.append(
+            f"<dc:contributor id='{contributor_id}'>{html.escape(contributor.name)}</dc:contributor>"
+        )
+        if contributor.role:
+            metadata_items.append(
+                f"<meta refines='#{contributor_id}' property='role' "
+                f"scheme='marc:relators'>{html.escape(contributor.role)}</meta>"
+            )
+        if contributor.file_as:
+            metadata_items.append(
+                f"<meta refines='#{contributor_id}' property='file-as'>"
+                f"{html.escape(contributor.file_as)}</meta>"
+            )
+    metadata_items.append(
+        f"<meta property='dcterms:modified'>{html.escape(publication.modified_utc)}</meta>"
+    )
+    metadata = "".join(metadata_items)
     opf = f"""<?xml version='1.0' encoding='utf-8'?>
-<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='bookid' xml:lang='{language}'>
-<metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:identifier id='bookid'>{book_id}</dc:identifier><dc:title>{html.escape(metadata['title'])}</dc:title><dc:creator>{html.escape(metadata.get('creator', ''))}</dc:creator><dc:language>{language}</dc:language>{optional_metadata}<meta property='dcterms:modified'>{modified}</meta></metadata>
-<manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml' properties='nav'/><item id='ncx' href='toc.ncx' media-type='application/x-dtbncx+xml'/><item id='style' href='style.css' media-type='text/css'/>{manifest_documents}{manifest_images}</manifest>
-<spine toc='ncx'>{spine}</spine></package>"""
+<package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='bookid' xml:lang='{html.escape(language, quote=True)}'>
+<metadata xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:dcterms='http://purl.org/dc/terms/'>{metadata}</metadata>
+<manifest>{cover_item}{cover_document_item}<item id='nav' href='nav.xhtml' media-type='application/xhtml+xml' properties='nav'/><item id='ncx' href='toc.ncx' media-type='application/x-dtbncx+xml'/><item id='style' href='style.css' media-type='text/css'/>{manifest_documents}{manifest_images}</manifest>
+<spine toc='ncx'>{cover_spine_item}{spine}</spine></package>"""
     container = """<?xml version='1.0' encoding='UTF-8'?>
 <container version='1.0' xmlns='urn:oasis:names:tc:opendocument:xmlns:container'><rootfiles><rootfile full-path='EPUB/package.opf' media-type='application/oebps-package+xml'/></rootfiles></container>"""
     css = """
-body { font-family: serif; line-height: 1.75; margin: 0 6%; }
+body {
+  font-family: serif;
+  line-height: 1.75;
+  margin: 0 6%;
+  line-break: strict;
+  overflow-wrap: anywhere;
+  word-break: normal;
+  word-wrap: break-word;
+}
+article {
+  orphans: 3;
+  widows: 3;
+}
+h1, h2, h3, h4, h5, h6 {
+  break-after: avoid-page;
+  break-inside: avoid-page;
+  page-break-after: avoid;
+  page-break-inside: avoid;
+  text-indent: 0;
+}
 h1 { font-size: 1.45em; margin: 1.5em 0 0.8em; text-align: center; }
 h2 { font-size: 1.08em; margin: 1.5em 0 0.65em; }
-p { margin: 0.55em 0; text-indent: 2em; }
+p {
+  margin: 0.55em 0;
+  orphans: 3;
+  text-align: justify;
+  text-indent: 2em;
+  text-justify: inter-ideograph;
+  widows: 3;
+}
+.article-date, .contents, .contents *, .toc, .toc *, .provenance-note, .visual figcaption, .title-page p { text-indent: 0; }
 .title-page { min-height: 85vh; text-align: center; }
 .title-page h1 { font-size: 1.8em; margin-top: 25%; }
 .title-page p, .article-date { text-indent: 0; text-align: center; }
 .title-page .author { font-size: 1.15em; margin-top: 2em; }
 .title-page .publishers { margin-top: 35%; }
-.provenance-note { border-top: 1px solid #999; border-bottom: 1px solid #999; font-size: 0.9em; margin: 1.2em 0; padding: 0.65em 0; }
-.visual { break-inside: avoid; margin: 1.5em auto; max-width: 100%; page-break-inside: avoid; text-align: center; }
+.provenance-note { border-top: 1px solid #999; border-bottom: 1px solid #999; font-size: 0.9em; margin: 1.2em 0; padding: 0.65em 0; text-align: left; }
+figure, table, .visual { break-inside: avoid-page; page-break-inside: avoid; }
+.visual { margin: 1.5em auto; max-width: 100%; text-align: center; }
 .visual img { display: block; height: auto; margin: 0 auto; max-width: 100%; }
-.visual figcaption { font-size: 0.9em; margin: 0.65em 0; text-align: center; }
+.visual figcaption { font-size: 0.9em; margin: 0.65em 0; text-align: center; text-indent: 0; }
 .visual.table figcaption { font-weight: bold; }
 .contents { padding-left: 1.5em; }
 .contents li { margin: 0.55em 0; }
 .pagebreak { display: none; }
+body.cover-page { margin: 0; overflow: hidden; padding: 0; text-align: center; }
+.cover-page .cover-image { display: block; height: 100vh; margin: 0 auto; max-height: 100vh; max-width: 100%; object-fit: contain; width: 100%; }
 nav ol { line-height: 1.8; }
 """
+    members: dict[str, bytes] = {
+        "META-INF/container.xml": container.encode("utf-8"),
+        "EPUB/package.opf": opf.encode("utf-8"),
+        "EPUB/nav.xhtml": nav.encode("utf-8"),
+        "EPUB/toc.ncx": ncx.encode("utf-8"),
+        "EPUB/style.css": css.encode("utf-8"),
+    }
+    if cover is not None:
+        members[f"EPUB/images/{cover.filename}"] = cover.data
+        if cover_document is not None:
+            members["EPUB/cover.xhtml"] = cover_document.encode("utf-8")
+    for document in documents:
+        members[f"EPUB/{document.file}"] = xhtml_document(document, language).encode("utf-8")
+    for file, data in visual_assets.items():
+        members[f"EPUB/images/{file}"] = data
+
+    def zip_info(name: str) -> zipfile.ZipInfo:
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_STORED
+        info.create_system = 0
+        info.create_version = 20
+        info.extract_version = 20
+        info.flag_bits = 0
+        info.volume = 0
+        info.internal_attr = 0
+        info.external_attr = 0
+        info.extra = b""
+        info.comment = b""
+        return info
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(output, "w") as archive:
-        archive.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        archive.writestr("META-INF/container.xml", container)
-        archive.writestr("EPUB/package.opf", opf)
-        archive.writestr("EPUB/nav.xhtml", nav)
-        archive.writestr("EPUB/toc.ncx", ncx)
-        archive.writestr("EPUB/style.css", css)
-        for document in documents:
-            archive.writestr(f"EPUB/{document.file}", xhtml_document(document, language))
-        for file, data in visual_assets.items():
-            archive.writestr(f"EPUB/images/{file}", data)
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+        archive.writestr(zip_info("mimetype"), b"application/epub+zip")
+        for name in sorted(members):
+            archive.writestr(zip_info(name), members[name])
 
 
-def main() -> int:
+def _build_main() -> int:
     args = parse_args()
     config_path = args.config.resolve()
     config = json.loads(config_path.read_text(encoding="utf-8"))
     manifest_path = Path(config["manifest"])
+    if not manifest_path.is_absolute():
+        manifest_path = config_path.parent / manifest_path
+    manifest_path = manifest_path.resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    pages = {
-        int(page["page"]): {**page, **json.loads(Path(page["text"]).read_text(encoding="utf-8"))}
-        for page in manifest["pages"]
-    }
+    pages: dict[int, dict[str, Any]] = {}
+    for page in manifest["pages"]:
+        text_path = Path(page["text"])
+        if not text_path.is_absolute():
+            text_path = manifest_path.parent / text_path
+        image_path = Path(page["image"])
+        if not image_path.is_absolute():
+            image_path = manifest_path.parent / image_path
+        payload = json.loads(text_path.read_text(encoding="utf-8"))
+        merged_page = {**payload, **page}
+        merged_page["text"] = str(text_path)
+        merged_page["image"] = str(image_path)
+        pages[int(page["page"])] = merged_page
+    publication_manifest = {**manifest, "pages": list(pages.values())}
+    try:
+        publication = normalize_publication(
+            config,
+            publication_manifest,
+            config_dir=config_path.parent,
+            manifest_dir=manifest_path.parent,
+        )
+    except (KeyError, OSError, TypeError, ValueError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
     metadata = config["metadata"]
-    if not metadata.get("title"):
-        raise ValueError("metadata.title is required")
     content_start = int(config.get("content_start_page", 1))
     content_end = int(config.get("content_end_page", manifest["page_count"]))
     skip_pages = {int(page) for page in config.get("skip_pages", [])}
-    visuals = parse_visuals(config, pages)
+    try:
+        visuals = parse_visuals(config, pages)
+    except (KeyError, TypeError, ValueError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
     known_titles = {compact(item) for item in config.get("running_headers", [])}
     known_titles.update(compact(article["title"]) for article in config.get("articles", []))
     page_content = {
@@ -632,20 +1070,34 @@ def main() -> int:
     documents.extend(article_documents)
 
     work_dir = Path(manifest["work_dir"])
+    if not work_dir.is_absolute():
+        work_dir = manifest_path.parent / work_dir
     visual_assets = crop_visuals(visuals, pages, work_dir)
     output_epub = Path(config["output_epub"])
+    if not output_epub.is_absolute():
+        output_epub = config_path.parent / output_epub
     output_txt = Path(config["output_txt"])
+    if not output_txt.is_absolute():
+        output_txt = config_path.parent / output_txt
     output_txt.parent.mkdir(parents=True, exist_ok=True)
     output_txt.write_text(
         "\n\n\n".join(document.plain_text for document in documents), encoding="utf-8"
     )
-    write_epub(output_epub, metadata, documents, visual_assets)
+    write_epub(output_epub, publication, documents, visual_assets)
     print(f"wrote {output_epub}")
     print(f"wrote {output_txt}")
     print(
         f"documents {len(documents)}; articles {len(article_documents)}; visuals {len(visuals)}"
     )
     return 0
+
+
+def main() -> int:
+    try:
+        return _build_main()
+    except (IndexError, KeyError, OSError, TypeError, UnicodeError, ValueError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

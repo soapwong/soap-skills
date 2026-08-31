@@ -48,7 +48,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 | 创意媒体 | [`yiyan`](skills/creative-media/yiyan/) | 将播客逐字稿、视频文字稿或长文章蒸馏为冷静、完整的信息子弹 | “把这篇长文压成信息子弹”“整理这份播客逐字稿” |
 | 创意媒体 | [`laoqian-chart`](skills/creative-media/laoqian-chart/) | 按固定画布、字体、配色和版式生成公众号或播客数据图 PNG | “按老钱模板做图”“把这组数据画成统一风格图表” |
 | 文档处理 | [`pdf-generation`](skills/document-processing/pdf-generation/) | 记录周报 Markdown 转 PDF 时美元金额被 LaTeX 数学模式误解析的修复流程 | “修复周报 PDF 中美元金额错位”“检查 Pandoc 转 PDF” |
-| 文档处理 | [`scan-pdf-to-text-epub`](skills/document-processing/scan-pdf-to-text-epub/) | 将扫描版或图片型 PDF 转为可搜索、可重排的 EPUB 3，并保留原书图表 | “把这本扫描 PDF 转成文字 EPUB”“修复 OCR EPUB 丢失的图表” |
+| 文档处理 | [`scan-pdf-to-text-epub`](skills/document-processing/scan-pdf-to-text-epub/) | 将扫描 PDF 转为可搜索 EPUB 3，保留图表、恢复复杂版式，并完成封面、发布元数据、可复现构建和外部校验 | “把这本扫描 PDF 转成文字 EPUB”“修复 OCR EPUB 丢失的图表” |
 | 知识学习 | [`critical-thinking-framework`](skills/knowledge-learning/critical-thinking-framework/) | 用六步框架审查观点来源、证据质量、认知偏差、因果关系和替代解释 | “批判性分析这个主张”“这条信息可信度如何” |
 | 知识学习 | [`domain-cornerstone`](skills/knowledge-learning/domain-cornerstone/) | 从九个维度提炼一个领域 120-130 条经时间检验的核心认知 | “给我投资学的基石”“XX 领域的基本”“cornerstone of XX” |
 
@@ -95,7 +95,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 用于把难以检索或复用的文档转换为结构化、可搜索的阅读格式。
 
 - `pdf-generation` 保存 Markdown 经 Pandoc/XeLaTeX 转 PDF 时美元符号触发数学模式的诊断与修复方法。
-- `scan-pdf-to-text-epub` 面向扫描版或图片型 PDF，自动判断文本层或 OCR 路径，生成可重排 EPUB 3 和配套 TXT；它会建立真实目录、裁切保留图表，并通过全书视觉复核和重复校验避免整页图片、图表文字泄漏或正文丢失。不适用于以整页扫描图为内容的固定版式 EPUB。
+- `scan-pdf-to-text-epub` 面向扫描版或图片型 PDF，自动判断文本层或 OCR 路径，生成可重排 EPUB 3 和配套 TXT；它会提出带稳定编号和可解释信号的视觉候选，生成不会自动改字的 OCR 风险报告，并用可接受、可忽略的结构候选辅助确认目录、章节、页码偏移和页眉页脚。本地三栏工作台提供页面队列、扫描页画布和复核面板，可拖动裁切框与文字排除框、记录 OCR/正文检查、持久撤销，并把独立决定层确定性导出为正式配置。布局分析会恢复双栏阅读顺序、缩进段落、跨页续句和印刷标题；边注与页底出处采用显式规则和保守保留策略。发布阶段支持源页或本地图片封面、稳定标识、来源 ISBN、贡献者元数据、固定 ZIP 元数据和字节可复现构建，并区分内部校验、EPUBCheck 与独立解析器的通过、失败和跳过状态。全书联系表复核和重复校验仍用于避免整页图片、图表文字泄漏或正文丢失。不适用于以整页扫描图为内容的固定版式 EPUB。
 
 ### 知识学习 `knowledge-learning`
 
@@ -214,10 +214,11 @@ Claude Code 使用 `~/.claude/skills`；Kimi Code CLI 推荐 `~/.config/agents/s
 
 ```powershell
 python -m pip install -r requirements-dev.txt
+python -m pytest
 python scripts/validate_skills.py
 ```
 
-全库校验会检查：
+测试会覆盖扫描页脱敏夹具、文本恢复、视觉与结构候选、独立复核状态、本地 HTTP/UI 契约、发布元数据、封面、中文排版、外部校验状态、可复现 EPUB 构建、隐私安全基准摘要和最小端到端 EPUB 构建。全库 Skill 校验会检查：
 
 - `SKILL.md` 是否位于规定的两级分类目录；
 - frontmatter、Skill 名称和文件夹名称是否一致；
@@ -226,6 +227,10 @@ python scripts/validate_skills.py
 - 是否残留未完成占位符。
 
 GitHub Actions 会在 push 和 pull request 时重复执行校验。
+
+## 开发路线图
+
+- [`scan-pdf-to-text-epub` 持续开发计划](docs/development/scan-pdf-to-text-epub.md)：记录阶段状态、验收标准、测试接缝、主线程与 Worker 分工，以及跨会话续跑协议。
 
 ## 来源与整理说明
 

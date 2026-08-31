@@ -5,12 +5,20 @@ on:
     paths:
       - "skills/**"
       - "scripts/validate_skills.py"
+      - "scripts/report_epub_baseline.py"
+      - "tests/**"
+      - "pytest.ini"
+      - "README.md"
       - "requirements-dev.txt"
       - ".github/workflows/validate-skills.yml"
   pull_request:
     paths:
       - "skills/**"
       - "scripts/validate_skills.py"
+      - "scripts/report_epub_baseline.py"
+      - "tests/**"
+      - "pytest.ini"
+      - "README.md"
       - "requirements-dev.txt"
       - ".github/workflows/validate-skills.yml"
   workflow_dispatch:
@@ -30,8 +38,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install validation dependency
+      - name: Install development dependencies
         run: python -m pip install --disable-pip-version-check -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest
 
       - name: Validate every skill
         run: python scripts/validate_skills.py

@@ -2,24 +2,44 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageOps
 
+from visual_detection import (
+    attach_caption_candidate,
+    detect_visual_candidates,
+    preserve_candidate_ids,
+)
+
 
 CAPTION_PATTERN = re.compile(
-    r"^\s*([图表])\s*([0-9０-９]{1,3})\s*([^。；]{0,80})"
+    r"^\s*([图表])\s*([0-9０-９一二三四五六七八九十百零〇]{1,4})\s*([^。；]{0,80})"
 )
 DATE_PATTERN = re.compile(r"(?:19|20)\d{2}\s*年(?:\s*\d{1,2}\s*月)?(?:\s*\d{1,2}\s*日)?")
 DATE_LINE_PATTERN = re.compile(
     r"^\s*[（(]?\s*(?:19|20)\d{2}\s*年(?:\s*\d{1,2}\s*月)?"
     r"(?:\s*\d{1,2}\s*[。.]?\s*日)?\s*[）)]?\s*$"
 )
+
+REVIEW_REASON_CODES = {
+    "caption_pattern": "cap",
+    "non_text_ink": "ink",
+    "dense_region": "dense",
+    "grid_structure": "grid",
+    "whitespace_partition": "split",
+    "sibling_caption_partition": "cap-split",
+}
+
+HASH_CHUNK_SIZE = 1024 * 1024
+PAGE_FALLBACK_HASH_VERSION = b"scan-pdf-to-text-epub:page-content:v1"
 
 
 def parse_args() -> argparse.Namespace:
@@ -32,12 +52,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--author", default="")
     parser.add_argument("--publisher", default="")
     parser.add_argument("--publication-date", default="")
+    parser.add_argument("--publication-id")
+    parser.add_argument("--modified-utc")
     parser.add_argument("--overwrite-config", action="store_true")
     return parser.parse_args()
 
 
 def load_page(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def resolve_manifest_path(manifest_path: Path, value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else manifest_path.parent / path
 
 
 def nearby_lines(lines: list[dict[str, Any]], index: int) -> list[str]:
@@ -50,24 +77,25 @@ def visual_candidates(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     for page in pages:
         payload = load_page(Path(page["text"]))
+        page_candidates = detect_visual_candidates(page, payload)
         lines = payload.get("lines", [])
         for index, line in enumerate(lines):
             match = CAPTION_PATTERN.match(line["text"])
             if not match:
                 continue
             kind = "figure" if match.group(1) == "图" else "table"
-            candidates.append(
-                {
-                    "candidate_id": f"visual-{len(candidates) + 1:03d}",
-                    "page": page["page"],
-                    "kind": kind,
-                    "caption": line["text"].strip(),
-                    "caption_bbox": [line["x0"], line["y0"], line["x1"], line["y1"]],
-                    "line_index": index,
-                    "nearby_lines": nearby_lines(lines, index),
-                }
+            page_candidates = attach_caption_candidate(
+                page_candidates,
+                page=int(page["page"]),
+                kind=kind,
+                line=line,
+                line_index=index,
+                nearby=nearby_lines(lines, index),
+                pdf_width=float(payload["pdf_width"]),
+                pdf_height=float(payload["pdf_height"]),
             )
-    return candidates
+        candidates.extend(page_candidates)
+    return sorted(candidates, key=lambda item: (item["page"], item["box"][1], item["box"][0]))
 
 
 def article_candidates(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -118,10 +146,33 @@ def annotate_candidate_page(
         draw.line((0, py, image.width, py), fill=(80, 140, 220), width=1)
         draw.text((5, py + 2), str(y), fill=(20, 80, 180))
     for candidate in candidates:
-        x0, y0, x1, y1 = candidate["caption_bbox"]
+        x0, y0, x1, y1 = candidate["box"]
         box = tuple(round(value) for value in (x0 * scale_x, y0 * scale_y, x1 * scale_x, y1 * scale_y))
-        draw.rectangle(box, outline=(220, 30, 30), width=4)
-        draw.text((box[0], max(0, box[1] - 18)), candidate["candidate_id"], fill=(220, 30, 30))
+        draw.rectangle(box, outline=(10, 145, 95), width=4)
+        candidate_id = str(candidate["candidate_id"])
+        short_id = candidate_id.removeprefix("visual-")
+        if len(short_id) > 14:
+            short_id = f"..{short_id[-12:]}"
+        reasons = ",".join(
+            REVIEW_REASON_CODES.get(reason, reason[:5]) for reason in candidate["reasons"]
+        )
+        label = f"{short_id} {candidate['confidence']:.2f} {reasons}"
+        label_box = draw.textbbox((0, 0), label)
+        label_width = label_box[2] - label_box[0]
+        label_x = min(max(4, box[0]), max(4, image.width - label_width - 4))
+        label_y = max(0, box[1] - 18)
+        draw.text((label_x, label_y), label, fill=(0, 100, 65))
+        if candidate["caption_bbox"] is not None:
+            caption_box = tuple(
+                round(value)
+                for value in (
+                    candidate["caption_bbox"][0] * scale_x,
+                    candidate["caption_bbox"][1] * scale_y,
+                    candidate["caption_bbox"][2] * scale_x,
+                    candidate["caption_bbox"][3] * scale_y,
+                )
+            )
+            draw.rectangle(caption_box, outline=(220, 30, 30), width=3)
     output.parent.mkdir(parents=True, exist_ok=True)
     image.save(output, format="PNG", optimize=True)
 
@@ -152,6 +203,81 @@ def make_contact_sheets(
         sheet.save(output_dir / f"{prefix}-{number:02d}.png", format="PNG", optimize=True)
 
 
+def archive_generated_images(
+    review_dir: Path, revision: str, inspection_bytes: bytes | None
+) -> None:
+    archive_root = review_dir / "history" / f"inspection-{revision}"
+    if inspection_bytes is not None:
+        archived_inspection = archive_root / "inspection.json"
+        archived_inspection.parent.mkdir(parents=True, exist_ok=True)
+        if not archived_inspection.exists():
+            archived_inspection.write_bytes(inspection_bytes)
+    generated_groups = (
+        (review_dir / "candidate-pages", "page-*.png", Path("candidate-pages")),
+        (review_dir, "visual-candidates-*.png", Path()),
+        (review_dir / "all-pages", "pages-*.png", Path("all-pages")),
+    )
+    for source_dir, pattern, relative_dir in generated_groups:
+        if not source_dir.exists():
+            continue
+        for source in source_dir.glob(pattern):
+            if not source.is_file():
+                continue
+            destination = archive_root / relative_dir / source.name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists():
+                source.unlink()
+            else:
+                source.replace(destination)
+
+
+def archive_existing_config(config_path: Path) -> Path:
+    config_bytes = config_path.read_bytes()
+    revision = hashlib.sha256(config_bytes).hexdigest()[:12]
+    backup = (
+        config_path.parent
+        / "config-history"
+        / f"{config_path.stem}-{revision}{config_path.suffix}"
+    )
+    backup.parent.mkdir(parents=True, exist_ok=True)
+    if not backup.exists():
+        backup.write_bytes(config_bytes)
+    return backup
+
+
+def update_hash_from_file(digest: Any, path: Path) -> None:
+    with path.open("rb") as source:
+        while chunk := source.read(HASH_CHUNK_SIZE):
+            digest.update(chunk)
+
+
+def update_framed_file_hash(digest: Any, marker: bytes, path: Path) -> None:
+    digest.update(len(marker).to_bytes(2, "big"))
+    digest.update(marker)
+    digest.update(path.stat().st_size.to_bytes(8, "big"))
+    update_hash_from_file(digest, path)
+
+
+def stable_publication_identifier(
+    source_pdf: Path,
+    manifest_path: Path,
+    pages: list[dict[str, Any]],
+) -> str:
+    digest = hashlib.sha256()
+    try:
+        update_hash_from_file(digest, source_pdf)
+    except FileNotFoundError:
+        digest.update(len(PAGE_FALLBACK_HASH_VERSION).to_bytes(2, "big"))
+        digest.update(PAGE_FALLBACK_HASH_VERSION)
+        digest.update(len(pages).to_bytes(8, "big"))
+        for page_index, page in enumerate(pages, start=1):
+            digest.update(page_index.to_bytes(8, "big"))
+            for field in ("image", "text"):
+                path = resolve_manifest_path(manifest_path, str(page[field]))
+                update_framed_file_hash(digest, field.encode("ascii"), path)
+    return f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_OID, digest.hexdigest())}"
+
+
 def make_config(
     manifest_path: Path,
     manifest: dict[str, Any],
@@ -159,12 +285,21 @@ def make_config(
     candidates: list[dict[str, Any]],
     args: argparse.Namespace,
 ) -> dict[str, Any]:
-    source_pdf = Path(manifest["source_pdf"])
+    source_pdf = resolve_manifest_path(manifest_path, str(manifest["source_pdf"]))
     title = args.title or re.sub(r"\s*[（(\[].*$", "", source_pdf.stem).strip()
     output_dir = manifest_path.parent
+    publication_id = (
+        args.publication_id
+        if args.publication_id is not None
+        else stable_publication_identifier(source_pdf, manifest_path, manifest["pages"])
+    )
+    modified_utc = args.modified_utc if args.modified_utc is not None else ""
     visuals = []
     for candidate in candidates:
-        payload = load_page(Path(manifest["pages"][candidate["page"] - 1]["text"]))
+        payload_path = resolve_manifest_path(
+            manifest_path, manifest["pages"][candidate["page"] - 1]["text"]
+        )
+        payload = load_page(payload_path)
         width = payload["pdf_width"]
         visuals.append(
             {
@@ -174,12 +309,14 @@ def make_config(
                 "kind": candidate["kind"],
                 "page": candidate["page"],
                 "caption": candidate["caption"],
-                "region": [None, None],
-                "crop": [round(width * 0.12, 2), None, round(width * 0.88, 2), None],
+                "text_exclusion_boxes": [candidate["box"]]
+                + ([candidate["caption_bbox"]] if candidate["caption_bbox"] is not None else []),
+                "anchor_y": candidate["box"][1],
+                "crop": candidate["box"],
             }
         )
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "manifest": str(manifest_path.resolve()),
         "inspection": str(inspection_path.resolve()),
         "output_epub": str((output_dir / f"{title}_文字版.epub").resolve()),
@@ -191,18 +328,24 @@ def make_config(
             "publisher": args.publisher,
             "date": args.publication_date,
         },
+        "publication": {
+            "identifier": publication_id,
+            "modified_utc": modified_utc,
+        },
         "page_offset": 0,
         "content_start_page": 1,
         "content_end_page": manifest["page_count"],
         "skip_pages": [],
         "running_headers": [title],
         "header_patterns": [],
+        "footer_patterns": [],
         "replacements": {},
         "front_matter": [],
         "articles": [],
         "chunk_size": 20,
         "visuals": visuals,
         "ignored_visual_candidates": [],
+        "ignored_structure_candidates": [],
         "text_checks": [],
         "forbidden_text": [],
     }
@@ -212,24 +355,44 @@ def main() -> int:
     args = parse_args()
     manifest_path = args.manifest.resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    pages = manifest["pages"]
-    work_dir = Path(manifest["work_dir"])
+    pages = []
+    for raw_page in manifest["pages"]:
+        page = dict(raw_page)
+        page["image"] = str(resolve_manifest_path(manifest_path, page["image"]))
+        page["text"] = str(resolve_manifest_path(manifest_path, page["text"]))
+        pages.append(page)
+    work_dir = resolve_manifest_path(manifest_path, manifest["work_dir"]).resolve()
     review_dir = work_dir / "review"
     candidate_pages_dir = review_dir / "candidate-pages"
+    all_pages_dir = review_dir / "all-pages"
 
     visuals = visual_candidates(pages)
     articles = article_candidates(pages)
+    inspection_path = work_dir / "inspection.json"
+    previous_revision = "untracked"
+    previous_bytes: bytes | None = None
+    if inspection_path.exists():
+        try:
+            previous_bytes = inspection_path.read_bytes()
+            previous_inspection = json.loads(previous_bytes.decode("utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise SystemExit(f"Cannot read existing inspection file: {error}") from error
+        previous_revision = hashlib.sha256(previous_bytes).hexdigest()[:12]
+        previous_visuals = previous_inspection.get("visual_candidates", [])
+        if isinstance(previous_visuals, list):
+            visuals = preserve_candidate_ids(visuals, previous_visuals)
     inspection = {
-        "schema_version": 1,
+        "schema_version": 2,
         "manifest": str(manifest_path),
         "page_count": manifest["page_count"],
         "visual_candidates": visuals,
         "article_candidates": articles,
     }
-    inspection_path = work_dir / "inspection.json"
     inspection_path.write_text(
         json.dumps(inspection, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+    archive_generated_images(review_dir, previous_revision, previous_bytes)
 
     by_page: dict[int, list[dict[str, Any]]] = {}
     for candidate in visuals:
@@ -244,15 +407,24 @@ def main() -> int:
         make_contact_sheets(annotated, review_dir, "visual-candidates", per_sheet=12)
 
     all_pages = [(Path(page["image"]), f"page {page['page']}") for page in pages]
-    make_contact_sheets(all_pages, review_dir / "all-pages", "pages")
+    make_contact_sheets(all_pages, all_pages_dir, "pages")
 
     config_path = (args.config or work_dir / "book-config.json").resolve()
     if args.overwrite_config or not config_path.exists():
+        if args.overwrite_config and config_path.exists():
+            backup_path = archive_existing_config(config_path)
+            print(f"archived existing config {backup_path}")
         config = make_config(manifest_path, manifest, inspection_path, visuals, args)
         config_path.write_text(
             json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8"
         )
         print(f"wrote {config_path}")
+        if args.modified_utc is None:
+            print(
+                "WARNING: --modified-utc was not provided; "
+                "publication.modified_utc is empty. Fill in an explicit UTC "
+                "timestamp before building a release EPUB."
+            )
     else:
         print(f"kept existing config {config_path}")
     print(f"wrote {inspection_path}")

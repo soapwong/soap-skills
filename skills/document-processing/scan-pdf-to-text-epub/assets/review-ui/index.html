@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="referrer" content="no-referrer">
+    <title>扫描书复核工作台</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="lucide-icons.js" defer></script>
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main id="app" aria-labelledby="session-title">
+      <header class="topbar">
+        <div class="brand-lockup">
+          <span class="brand-mark" aria-hidden="true"><i data-icon="scan"></i></span>
+          <div class="brand-copy">
+            <p class="eyebrow">本地复核</p>
+            <h1 id="session-title">扫描书复核工作台</h1>
+          </div>
+        </div>
+        <div class="header-actions">
+          <div class="header-stat">
+            <strong id="page-total">--</strong>
+            <span>页</span>
+          </div>
+          <div class="header-stat pending-stat">
+            <strong id="pending-total">--</strong>
+            <span>待处理</span>
+          </div>
+          <button id="undo-button" class="button button-quiet" type="button" data-action="undo" disabled>
+            <i data-icon="undo-2" aria-hidden="true"></i><span>撤销</span>
+          </button>
+          <button class="button button-primary" type="button" data-action="open-export">
+            <i data-icon="download" aria-hidden="true"></i><span>导出</span>
+          </button>
+        </div>
+      </header>
+
+      <div id="global-status" class="status-line" role="status" aria-live="polite"></div>
+      <div id="global-error" class="error-line" role="alert" aria-live="assertive"></div>
+
+      <nav id="workspace-tabs" class="workspace-tabs" aria-label="工作区">
+        <button class="workspace-tab is-active" type="button" data-workspace-tab="pages" aria-controls="page-list" aria-selected="true">页面</button>
+        <button class="workspace-tab" type="button" data-workspace-tab="canvas" aria-controls="page-canvas" aria-selected="false">画布</button>
+        <button class="workspace-tab" type="button" data-workspace-tab="review" aria-controls="inspector" aria-selected="false">复核</button>
+      </nav>
+
+      <div class="workspace-grid">
+        <aside id="page-list" class="panel page-queue-panel" data-workspace="pages" aria-labelledby="pages-heading">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">页面序列</p>
+              <h2 id="pages-heading">复核队列</h2>
+            </div>
+            <span id="queue-count" class="count-badge">--</span>
+          </div>
+          <div class="queue-tools">
+            <div class="filter-group" role="group" aria-label="页面状态筛选">
+              <button class="filter-button is-active" type="button" data-filter="all" aria-pressed="true">全部</button>
+              <button class="filter-button" type="button" data-filter="pending" aria-pressed="false">待处理</button>
+              <button class="filter-button" type="button" data-filter="accepted" aria-pressed="false">已接受</button>
+              <button class="filter-button" type="button" data-filter="ignored" aria-pressed="false">已忽略</button>
+            </div>
+            <form id="page-jump-form" class="page-jump" novalidate>
+              <label for="page-jump">页号</label>
+              <input id="page-jump" name="page" type="number" min="1" step="1" inputmode="numeric" placeholder="页号">
+              <button class="icon-button" type="submit" title="跳转到页面" aria-label="跳转到页面">
+                <i data-icon="arrow-right" aria-hidden="true"></i>
+              </button>
+            </form>
+          </div>
+          <ol id="page-queue" class="page-queue" aria-label="页面列表"></ol>
+          <p id="queue-empty" class="empty-state" hidden>当前筛选没有页面。</p>
+        </aside>
+
+        <section id="page-canvas" class="canvas-workspace" data-workspace="canvas" aria-labelledby="canvas-heading">
+          <div class="canvas-heading">
+            <div class="canvas-heading-copy">
+              <p class="eyebrow">当前页面</p>
+              <h2 id="canvas-heading">页面 <span id="current-page-number">--</span></h2>
+              <p id="current-page-meta" class="muted-text">等待页面数据</p>
+            </div>
+            <span id="current-page-status" class="status-pill status-pending">待处理</span>
+          </div>
+          <div class="canvas-toolbar" role="toolbar" aria-label="画布工具">
+            <div class="tool-group" role="group" aria-label="区域工具">
+              <button class="tool-button is-active" type="button" data-mode="select" aria-pressed="true" title="选择区域">
+                <i data-icon="move" aria-hidden="true"></i><span>选择</span>
+              </button>
+              <button class="tool-button" type="button" data-mode="crop" aria-pressed="false" title="创建裁切框">
+                <i data-icon="crop" aria-hidden="true"></i><span>裁切框</span>
+              </button>
+              <button class="tool-button" type="button" data-mode="exclude" aria-pressed="false" title="创建文字排除框">
+                <i data-icon="square-dashed" aria-hidden="true"></i><span>排除框</span>
+              </button>
+            </div>
+            <div class="tool-group zoom-group" role="group" aria-label="缩放">
+              <button class="icon-button" type="button" data-action="zoom-out" title="缩小" aria-label="缩小">
+                <i data-icon="zoom-out" aria-hidden="true"></i>
+              </button>
+              <output id="zoom-value" for="zoom-control">100%</output>
+              <input id="zoom-control" type="range" min="70" max="160" step="10" value="100" aria-label="缩放比例">
+              <button class="icon-button" type="button" data-action="zoom-in" title="放大" aria-label="放大">
+                <i data-icon="zoom-in" aria-hidden="true"></i>
+              </button>
+            </div>
+            <div class="tool-group page-nav" role="group" aria-label="页面导航">
+              <button class="icon-button" type="button" data-action="previous-page" title="上一页" aria-label="上一页">
+                <i data-icon="chevron-left" aria-hidden="true"></i>
+              </button>
+              <span id="page-position" class="page-position">-- / --</span>
+              <button class="icon-button" type="button" data-action="next-page" title="下一页" aria-label="下一页">
+                <i data-icon="chevron-right" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+          <div id="canvas-viewport" class="canvas-viewport" tabindex="0" aria-label="当前页面画布">
+            <div id="canvas-frame" class="canvas-frame"></div>
+          </div>
+          <div class="canvas-footer">
+            <span id="canvas-coordinates" class="muted-text">-- × -- pt</span>
+            <span id="canvas-selection-status" class="muted-text">未选择区域</span>
+          </div>
+        </section>
+
+        <aside id="inspector" class="panel inspector-panel" data-workspace="review" aria-labelledby="inspector-heading">
+          <div class="panel-heading inspector-heading">
+            <div>
+              <p class="eyebrow">页面证据</p>
+              <h2 id="inspector-heading">复核面板</h2>
+            </div>
+            <span id="revision-label" class="revision-label">已同步</span>
+          </div>
+          <div id="inspector-tabs" class="inspector-tabs" role="tablist" aria-label="复核类别">
+            <button id="tab-visual" class="inspector-tab is-active" type="button" data-inspector-tab="visual" role="tab" aria-selected="true" aria-controls="visual-panel">视觉</button>
+            <button id="tab-structure" class="inspector-tab" type="button" data-inspector-tab="structure" role="tab" aria-selected="false" aria-controls="structure-panel">结构</button>
+            <button id="tab-checks" class="inspector-tab" type="button" data-inspector-tab="checks" role="tab" aria-selected="false" aria-controls="checks-panel">检查</button>
+          </div>
+          <div id="inspector-content" class="inspector-content">
+            <section id="visual-panel" class="inspector-panel-content" data-inspector-panel="visual" role="tabpanel" aria-labelledby="tab-visual"></section>
+            <section id="structure-panel" class="inspector-panel-content" data-inspector-panel="structure" role="tabpanel" aria-labelledby="tab-structure" hidden></section>
+            <section id="checks-panel" class="inspector-panel-content" data-inspector-panel="checks" role="tabpanel" aria-labelledby="tab-checks" hidden></section>
+          </div>
+        </aside>
+      </div>
+    </main>
+
+    <dialog id="export-dialog" aria-labelledby="export-title">
+      <form id="export-form" method="dialog" novalidate>
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">生成文件</p>
+            <h2 id="export-title">导出书籍配置</h2>
+          </div>
+          <button class="icon-button" type="button" data-action="close-export" title="关闭" aria-label="关闭导出对话框">
+            <i data-icon="x" aria-hidden="true"></i>
+          </button>
+        </div>
+        <label class="field-label" for="destination">目标配置文件路径
+          <input id="destination" name="destination" type="text" autocomplete="off" required>
+        </label>
+        <label class="check-label" for="overwrite">
+          <input id="overwrite" name="overwrite" type="checkbox">
+          <span>允许覆盖已有文件</span>
+        </label>
+        <label class="check-label" for="upgrade-v1">
+          <input id="upgrade-v1" name="upgrade_v1" type="checkbox">
+          <span>升级旧版配置</span>
+        </label>
+        <p id="export-error" class="form-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button class="button button-quiet" type="button" data-action="close-export">取消</button>
+          <button class="button button-primary" type="submit">
+            <i data-icon="download" aria-hidden="true"></i><span>开始导出</span>
+          </button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
