@@ -1,6 +1,6 @@
 # Agent Skills Library
 
-[![Validate skills](https://github.com/soapwong/codex-skills-library/actions/workflows/validate-skills.yml/badge.svg)](https://github.com/soapwong/codex-skills-library/actions/workflows/validate-skills.yml)
+[![Validate skills](https://github.com/soapwong/soap-skills/actions/workflows/validate-skills.yml/badge.svg)](https://github.com/soapwong/soap-skills/actions/workflows/validate-skills.yml)
 
 一个公开的个人 Agent Skills 库，用于沉淀可复用的投资研究、内容处理、文档转换和知识学习工作流。每个 Skill 都采用开放的 [Agent Skills 规范](https://agentskills.io/specification)及 `SKILL.md` 目录格式，可以单独安装、更新和版本管理。
 
@@ -15,7 +15,7 @@
 在 Codex 中，可以直接告诉它要安装的公开仓库路径：
 
 ```text
-请从 GitHub 仓库 soapwong/codex-skills-library 安装
+请从 GitHub 仓库 soapwong/soap-skills 安装
 skills/investment-research/industry-chain-investment-map。
 ```
 
@@ -51,6 +51,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 | 文档处理 | [`scan-pdf-to-text-epub`](skills/document-processing/scan-pdf-to-text-epub/) | 将扫描 PDF 转为可搜索 EPUB 3，保留图表、恢复复杂版式，并完成封面、发布元数据、可复现构建和外部校验 | “把这本扫描 PDF 转成文字 EPUB”“修复 OCR EPUB 丢失的图表” |
 | 知识学习 | [`critical-thinking-framework`](skills/knowledge-learning/critical-thinking-framework/) | 用六步框架审查观点来源、证据质量、认知偏差、因果关系和替代解释 | “批判性分析这个主张”“这条信息可信度如何” |
 | 知识学习 | [`domain-cornerstone`](skills/knowledge-learning/domain-cornerstone/) | 从九个维度提炼一个领域 120-130 条经时间检验的核心认知 | “给我投资学的基石”“XX 领域的基本”“cornerstone of XX” |
+| 知识学习 | [`kepu-writing`](skills/knowledge-learning/kepu-writing/) | 将论文、课程字幕、研报转译成大众能读懂的科普长文或信息图，以“搭梯子”重建理解路径 | “把这篇论文讲成人话”“课程整理成科普文章”“这段字幕提炼成文章” |
 
 ## 投资研究 Skill 怎么选
 
@@ -103,6 +104,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 
 - `domain-cornerstone` 按哲学观、核心原则、思维模型、关键方法论、避坑指南、反直觉真相、永恒张力、思想谱系和跨领域连接九个维度组织内容。
 - `critical-thinking-framework` 从来源、主张合理性、证据层级、认知偏差、逻辑谬误和多元视角六个维度评估信息可信度。
+- `kepu-writing` 以“最会搭梯子的人”角色，将术语密集的论文、课程字幕或研报重建成一条读者能走上去的理解路径；工作流是挖人与动机、钻研三要素、定位行业坐标与 Aha 时刻、撰写，输出前用横档与禁用表达清单自检，同时在口语材料上先做字幕校勘，避免错字变成错结论。
 
 未来新增 Skill 时按主要用途只选择一个分类，避免在多个目录复制维护。只有出现实际 Skill 才创建新分类，不保留空目录。
 
@@ -128,7 +130,8 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 |   |   `-- scan-pdf-to-text-epub/
 |   `-- knowledge-learning/
 |       |-- critical-thinking-framework/
-|       `-- domain-cornerstone/
+|       |-- domain-cornerstone/
+|       `-- kepu-writing/
 |-- scripts/
 |   `-- validate_skills.py
 |-- docs/
@@ -146,16 +149,16 @@ Skill 固定采用 `skills/<category>/<skill-name>/` 两级分类。`<category>`
 HTTPS：
 
 ```powershell
-git clone https://github.com/soapwong/codex-skills-library.git
+git clone https://github.com/soapwong/soap-skills.git
 ```
 
 SSH：
 
 ```powershell
-git clone git@github.com:soapwong/codex-skills-library.git
+git clone git@github.com:soapwong/soap-skills.git
 ```
 
-仓库地址：<https://github.com/soapwong/codex-skills-library>
+仓库地址：<https://github.com/soapwong/soap-skills>
 
 仓库公开可读，HTTPS 克隆不需要 GitHub 登录。SSH 方式需要本机已经配置 GitHub SSH 密钥。
 
@@ -166,7 +169,7 @@ git clone git@github.com:soapwong/codex-skills-library.git
 可以直接告诉 Codex 公开仓库和 Skill 路径：
 
 ```text
-请从 GitHub 仓库 soapwong/codex-skills-library 的
+请从 GitHub 仓库 soapwong/soap-skills 的
 skills/investment-research/company-one-pager 安装 Skill。
 ```
 

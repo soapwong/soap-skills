@@ -1,7 +1,7 @@
 # 跨 Agent 与跨平台使用指南
 
 > 核验日期：2026-08-19
-> 适用仓库：[`soapwong/codex-skills-library`](https://github.com/soapwong/codex-skills-library)
+> 适用仓库：[`soapwong/soap-skills`](https://github.com/soapwong/soap-skills)
 
 本仓库采用开放的 [Agent Skills 规范](https://agentskills.io/specification)：每个 Skill 都是一个以 `SKILL.md` 为入口的独立目录。当前 7 个 Skill 的核心指令没有绑定 Codex、Windows 或某个模型；`agents/openai.yaml` 只是 OpenAI 产品使用的可选界面元数据。
 
@@ -40,8 +40,8 @@ WorkBuddy 不建议直接套用上述目录，见后面的专门说明。
 在 PowerShell 中运行：
 
 ```powershell
-git clone https://github.com/soapwong/codex-skills-library.git `
-  "$HOME\codex-skills-library"
+git clone https://github.com/soapwong/soap-skills.git `
+  "$HOME\soap-skills"
 ```
 
 ### macOS
@@ -49,8 +49,8 @@ git clone https://github.com/soapwong/codex-skills-library.git `
 在 Terminal 中运行：
 
 ```bash
-git clone https://github.com/soapwong/codex-skills-library.git \
-  "$HOME/codex-skills-library"
+git clone https://github.com/soapwong/soap-skills.git \
+  "$HOME/soap-skills"
 ```
 
 如果已经克隆过，进入该目录运行 `git pull --ff-only` 即可取得仓库最新版本。
@@ -60,7 +60,7 @@ git clone https://github.com/soapwong/codex-skills-library.git \
 ### Windows：安装单个 Skill
 
 ```powershell
-$repo = Join-Path $HOME 'codex-skills-library'
+$repo = Join-Path $HOME 'soap-skills'
 $skillName = 'industry-chain-investment-map'
 $source = Join-Path $repo "skills\investment-research\$skillName"
 $targetRoot = Join-Path $HOME '.agents\skills'
@@ -76,7 +76,7 @@ Copy-Item -LiteralPath $source -Destination $target -Recurse
 ### macOS：安装单个 Skill
 
 ```bash
-repo="$HOME/codex-skills-library"
+repo="$HOME/soap-skills"
 skill_name="industry-chain-investment-map"
 source_dir="$repo/skills/investment-research/$skill_name"
 target_root="$HOME/.agents/skills"
@@ -93,7 +93,7 @@ cp -R "$source_dir" "$target"
 ### Windows：安装全部 Skill
 
 ```powershell
-$repo = Join-Path $HOME 'codex-skills-library'
+$repo = Join-Path $HOME 'soap-skills'
 $targetRoot = Join-Path $HOME '.agents\skills'
 New-Item -ItemType Directory -Force $targetRoot | Out-Null
 
@@ -112,7 +112,7 @@ ForEach-Object {
 ### macOS：安装全部 Skill
 
 ```bash
-repo="$HOME/codex-skills-library"
+repo="$HOME/soap-skills"
 target_root="$HOME/.agents/skills"
 mkdir -p "$target_root"
 
