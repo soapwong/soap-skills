@@ -2,6 +2,8 @@
 
 [![Validate skills](https://github.com/soapwong/soap-skills/actions/workflows/validate-skills.yml/badge.svg)](https://github.com/soapwong/soap-skills/actions/workflows/validate-skills.yml)
 
+**中文** | [English](README.en.md)
+
 一个公开的个人 Agent Skills 库，用于沉淀可复用的投资研究、内容处理、文档转换和知识学习工作流。每个 Skill 都采用开放的 [Agent Skills 规范](https://agentskills.io/specification)及 `SKILL.md` 目录格式，可以单独安装、更新和版本管理。
 
 这里保存的是方法、约束和输出框架，不包含研报原文、付费文章全文、客户资料或访问凭据。
@@ -139,7 +141,8 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 |-- .github/workflows/
 |   `-- validate-skills.yml
 |-- requirements-dev.txt
-`-- README.md
+|-- README.md
+`-- README.en.md
 ```
 
 Skill 固定采用 `skills/<category>/<skill-name>/` 两级分类。`<category>` 与 `<skill-name>` 都使用小写英文、数字和连字符；Skill 文件夹名必须与 `SKILL.md` frontmatter 中的 `name` 完全一致。
