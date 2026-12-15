@@ -1,6 +1,6 @@
 ---
 name: pdf-md-to-epub
-description: 先使用成熟的免费开源引擎（MinerU 本地或免费网页版 mineru.net 导出包、Marker、Docling、或文字版 PDF 用的 PyMuPDF）将 PDF 提取为带本地图片目录的 Markdown，再由脚本生成紧凑的文本审计摘要供大模型低 Token 复查清洗，最后直接打包为可重排 EPUB 3 与配套 TXT。适用于追求转换速度、省 Token、且希望借助开源版面模型自动还原图文与表格的 PDF 转 EPUB 场景；若需出版级像素坐标精修、本地三栏工作台拖框和 EPUBCheck 发布门禁，请改用 scan-pdf-to-text-epub。
+description: 当用户说“把这本 PDF 转成 md 后再转 EPUB”“PDF 转 Markdown 再转 EPUB”“快速把 PDF 转 EPUB”或导入 MinerU（本地或 mineru.net 导出 zip）、Marker、Docling 提取的图文 Markdown 时触发。先用免费开源引擎将 PDF 提取为带本地图片目录和页码锚点的 Markdown，再由脚本生成紧凑文本审计报告供大模型低 Token 复查，最后 1:1 还原原书页码（page-list）和多级目录并打包为可重排 EPUB 3 与配套 TXT。若用户明确要求出版级像素坐标精修、工作台人工拖框或 EPUBCheck 发布门禁，请改用 scan-pdf-to-text-epub。
 ---
 
 # PDF 转图文 Markdown 再转 EPUB

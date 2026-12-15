@@ -50,7 +50,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 | 创意媒体 | [`yiyan`](skills/creative-media/yiyan/) | 将播客逐字稿、视频文字稿或长文章蒸馏为冷静、完整的信息子弹 | “把这篇长文压成信息子弹”“整理这份播客逐字稿” |
 | 创意媒体 | [`laoqian-chart`](skills/creative-media/laoqian-chart/) | 按固定画布、字体、配色和版式生成公众号或播客数据图 PNG | “按老钱模板做图”“把这组数据画成统一风格图表” |
 | 文档处理 | [`pdf-generation`](skills/document-processing/pdf-generation/) | 记录周报 Markdown 转 PDF 时美元金额被 LaTeX 数学模式误解析的修复流程 | “修复周报 PDF 中美元金额错位”“检查 Pandoc 转 PDF” |
-| 文档处理 | [`pdf-md-to-epub`](skills/document-processing/pdf-md-to-epub/) | 用 MinerU/Marker/Docling/PyMuPDF 将 PDF 转为图文 Markdown，经文本审计低 Token 复查后快速生成 EPUB 3 | “用 MinerU 把这本 PDF 转成 EPUB”“把导出的 Markdown 压缩包做成 EPUB” |
+| 文档处理 | [`pdf-md-to-epub`](skills/document-processing/pdf-md-to-epub/) | 用 MinerU/Marker/Docling/PyMuPDF 将 PDF 转为图文 Markdown，经文本审计低 Token 复查后快速生成 EPUB 3 | “把这本 PDF 转成 md 后再转 EPUB”“用 MinerU 转 EPUB”“快速把 PDF 转 EPUB” |
 | 文档处理 | [`scan-pdf-to-text-epub`](skills/document-processing/scan-pdf-to-text-epub/) | 将扫描 PDF 转为可搜索 EPUB 3，保留图表、恢复复杂版式，并完成封面、发布元数据、可复现构建和外部校验 | “把这本扫描 PDF 转成文字 EPUB”“修复 OCR EPUB 丢失的图表” |
 | 知识学习 | [`critical-thinking-framework`](skills/knowledge-learning/critical-thinking-framework/) | 用六步框架审查观点来源、证据质量、认知偏差、因果关系和替代解释 | “批判性分析这个主张”“这条信息可信度如何” |
 | 知识学习 | [`domain-cornerstone`](skills/knowledge-learning/domain-cornerstone/) | 从九个维度提炼一个领域 120-130 条经时间检验的核心认知 | “给我投资学的基石”“XX 领域的基本”“cornerstone of XX” |
