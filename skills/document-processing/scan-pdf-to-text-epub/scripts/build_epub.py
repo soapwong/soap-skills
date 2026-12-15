@@ -10,6 +10,7 @@ import json
 import posixpath
 import re
 import sys
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,6 +82,11 @@ def parse_args() -> argparse.Namespace:
         type=int,
         default=None,
         help="Optional higher DPI to render enabled visual pages on demand from source_pdf.",
+    )
+    parser.add_argument(
+        "--verify-reproducible",
+        action="store_true",
+        help="Write a second copy to a temp directory and fail if EPUB or TXT SHA-256 differs.",
     )
     return parser.parse_args()
 
@@ -1199,6 +1205,63 @@ nav ol { line-height: 1.8; }
             archive.writestr(zip_info(name), members[name])
 
 
+def validate_structure_ranges(
+    config: dict[str, Any],
+    content_start: int,
+    content_end: int,
+) -> None:
+    if content_start > content_end:
+        raise ValueError(
+            f"content_start_page ({content_start}) must be <= content_end_page ({content_end})"
+        )
+    for index, section in enumerate(config.get("front_matter", [])):
+        start = int(section["start_page"])
+        end = int(section["end_page"])
+        if start < content_start or end > content_end or start > end:
+            raise ValueError(
+                f"front_matter[{index}] ({start}..{end}) must satisfy "
+                f"content_start_page ({content_start}) <= start_page <= end_page <= "
+                f"content_end_page ({content_end})"
+            )
+    prev_start: int | None = None
+    for index, article in enumerate(config.get("articles", [])):
+        start = int(article["start_page"])
+        if start < content_start or start > content_end:
+            raise ValueError(
+                f"articles[{index}] start_page ({start}) must be within "
+                f"[{content_start}, {content_end}]"
+            )
+        if prev_start is not None and start <= prev_start:
+            raise ValueError(
+                f"articles[{index}] start_page ({start}) must be strictly greater than "
+                f"previous start_page ({prev_start}) to preserve reading order"
+            )
+        prev_start = start
+        if article.get("end_page") is not None:
+            end = int(article["end_page"])
+            if end < start or end > content_end:
+                raise ValueError(
+                    f"articles[{index}] end_page ({end}) must satisfy "
+                    f"start_page ({start}) <= end_page <= content_end_page ({content_end})"
+                )
+
+
+def _write_outputs(
+    output_epub: Path,
+    output_txt: Path,
+    publication: Publication,
+    documents: list[Document],
+    visual_assets: dict[str, bytes],
+    *,
+    offset: int,
+) -> None:
+    output_txt.parent.mkdir(parents=True, exist_ok=True)
+    output_txt.write_text(
+        "\n\n\n".join(document.plain_text for document in documents), encoding="utf-8"
+    )
+    write_epub(output_epub, publication, documents, visual_assets, offset=offset)
+
+
 def _build_main() -> int:
     args = parse_args()
     config_path = args.config.resolve()
@@ -1236,6 +1299,7 @@ def _build_main() -> int:
     content_start = int(config.get("content_start_page", 1))
     content_end = int(config.get("content_end_page", manifest["page_count"]))
     skip_pages = {int(page) for page in config.get("skip_pages", [])}
+    validate_structure_ranges(config, content_start, content_end)
     try:
         visuals = parse_visuals(config, pages)
     except (KeyError, TypeError, ValueError) as error:
@@ -1385,16 +1449,42 @@ def _build_main() -> int:
     output_txt = Path(config["output_txt"])
     if not output_txt.is_absolute():
         output_txt = config_path.parent / output_txt
-    output_txt.parent.mkdir(parents=True, exist_ok=True)
-    output_txt.write_text(
-        "\n\n\n".join(document.plain_text for document in documents), encoding="utf-8"
+    _write_outputs(
+        output_epub,
+        output_txt,
+        publication,
+        documents,
+        visual_assets,
+        offset=offset,
     )
-    write_epub(output_epub, publication, documents, visual_assets, offset=offset)
     print(f"wrote {output_epub}")
     print(f"wrote {output_txt}")
     print(
         f"documents {len(documents)}; articles {len(article_documents)}; visuals {len(visuals)}"
     )
+    if args.verify_reproducible:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_root = Path(tmp_dir)
+            second_epub = tmp_root / output_epub.name
+            second_txt = tmp_root / output_txt.name
+            _write_outputs(
+                second_epub,
+                second_txt,
+                publication,
+                documents,
+                visual_assets,
+                offset=offset,
+            )
+            epub_sha_a = _sha256_file(output_epub)
+            epub_sha_b = _sha256_file(second_epub)
+            txt_sha_a = _sha256_file(output_txt)
+            txt_sha_b = _sha256_file(second_txt)
+            if epub_sha_a != epub_sha_b or txt_sha_a != txt_sha_b:
+                raise ValueError(
+                    "non-reproducible build output: "
+                    f"epub({epub_sha_a} != {epub_sha_b}) txt({txt_sha_a} != {txt_sha_b})"
+                )
+            print(f"reproducible OK (epub={epub_sha_a}, txt={txt_sha_a})")
     return 0
 
 

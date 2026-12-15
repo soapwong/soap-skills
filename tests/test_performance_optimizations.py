@@ -387,3 +387,41 @@ def test_visual_detection_numpy_matches_pillow_fallback(tmp_path: Path, monkeypa
     assert len(fast_candidates) == len(fallback_candidates) == 1
     assert fast_candidates[0]["box"] == fallback_candidates[0]["box"]
     assert fast_candidates[0]["kind"] == fallback_candidates[0]["kind"]
+
+
+def test_build_epub_rejects_invalid_front_matter_and_unordered_articles(tmp_path: Path) -> None:
+    book = create_end_to_end_book(tmp_path / "book")
+    base_config = json.loads(book.config.read_text(encoding="utf-8"))
+
+    bad_front = json.loads(json.dumps(base_config))
+    bad_front["content_start_page"] = 2
+    bad_front["front_matter"] = [{"title": "序", "start_page": 1, "end_page": 2}]
+    bad_front_path = tmp_path / "bad_front.json"
+    bad_front_path.write_text(json.dumps(bad_front, ensure_ascii=False, indent=2), encoding="utf-8")
+    front_res = _run([_python(), str(SCRIPTS_DIR / "build_epub.py"), str(bad_front_path)], expect_ok=False)
+    assert front_res.returncode != 0
+    assert "front_matter" in front_res.stderr
+
+    bad_articles = json.loads(json.dumps(base_config))
+    bad_articles["articles"] = [
+        {"title": "第二篇", "start_page": 2},
+        {"title": "第一篇", "start_page": 1},
+    ]
+    bad_articles_path = tmp_path / "bad_articles.json"
+    bad_articles_path.write_text(json.dumps(bad_articles, ensure_ascii=False, indent=2), encoding="utf-8")
+    art_res = _run([_python(), str(SCRIPTS_DIR / "build_epub.py"), str(bad_articles_path)], expect_ok=False)
+    assert art_res.returncode != 0
+    assert "articles" in art_res.stderr
+
+
+def test_build_epub_verify_reproducible_flag(tmp_path: Path) -> None:
+    book = create_end_to_end_book(tmp_path / "book")
+    res = _run(
+        [
+            _python(),
+            str(SCRIPTS_DIR / "build_epub.py"),
+            str(book.config),
+            "--verify-reproducible",
+        ]
+    )
+    assert "reproducible OK" in res.stdout

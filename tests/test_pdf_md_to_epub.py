@@ -434,3 +434,20 @@ def test_toc_alignment_offset_inference_and_page_list_epub(tmp_path: Path) -> No
         assert "<navPoint" in ncx_xml and "1.1 信用脉冲" in ncx_xml
         assert "epub:type='pagebreak'" in chap1_xml
         assert "[1]" in chap1_xml
+
+
+def test_md_to_epub_rejects_out_of_range_split_level_and_toc_depth(tmp_path: Path) -> None:
+    md_path = tmp_path / "sample.md"
+    md_path.write_text("# 第一章\n\n正文。\n", encoding="utf-8")
+
+    for flag, value in (
+        ("--split-level", "0"),
+        ("--split-level", "7"),
+        ("--toc-max-depth", "0"),
+        ("--toc-max-depth", "7"),
+    ):
+        res = _run(
+            [_python(), str(SCRIPTS_DIR / "md_to_epub.py"), str(md_path), flag, value],
+            expect_ok=False,
+        )
+        assert res.returncode != 0

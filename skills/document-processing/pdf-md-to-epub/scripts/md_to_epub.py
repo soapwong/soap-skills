@@ -1228,11 +1228,13 @@ def main() -> int:
     if not meta.get("modified_utc"):
         meta["modified_utc"] = "2026-01-01T00:00:00Z"
 
-    split_level = args.split_level or meta.get("split_level")
+    split_level = args.split_level if args.split_level is not None else meta.get("split_level")
     if split_level is None:
         h1_count = sum(1 for line in md_text.splitlines() if (m := HEADING_RE.match(line)) and len(m.group(1)) == 1)
         h2_count = sum(1 for line in md_text.splitlines() if (m := HEADING_RE.match(line)) and len(m.group(1)) == 2)
         split_level = 2 if (h1_count <= 1 and h2_count >= 2) else 1
+    if not (1 <= int(split_level) <= 6):
+        raise SystemExit(f"split_level must be between 1 and 6, got {split_level}")
 
     cover_path: Path | None = None
     raw_cover = str(args.cover) if args.cover else str(meta.get("cover", "") or "")
@@ -1253,8 +1255,10 @@ def main() -> int:
     toc_max_depth = (
         args.toc_max_depth
         if args.toc_max_depth is not None
-        else int(meta.get("toc_max_depth", 3) or 3)
+        else int(meta["toc_max_depth"] if meta.get("toc_max_depth") is not None else 3)
     )
+    if not (1 <= int(toc_max_depth) <= 6):
+        raise SystemExit(f"toc_max_depth must be between 1 and 6, got {toc_max_depth}")
 
     assets = _AssetRegistry(md_path.parent)
     chapters = _split_chapters(
