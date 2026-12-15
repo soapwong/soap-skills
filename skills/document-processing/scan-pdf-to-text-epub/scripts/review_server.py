@@ -510,13 +510,29 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
         self._send_static(path)
 
     def _post(self, path: str) -> None:
-        if path not in {"/api/apply", "/api/undo", "/api/export"}:
+        if path not in {"/api/apply", "/api/apply-batch", "/api/undo", "/api/export"}:
             raise RequestError(404, "not_found", "resource not found")
         payload = self._read_json_body()
         if path == "/api/apply":
             with self.context.review_lock:
                 decision = self.context.review.apply(payload)
             self._send_json({"decision": _public_value(decision)})
+            return
+        if path == "/api/apply-batch":
+            commands = payload.get("commands")
+            if not isinstance(commands, list) or not commands:
+                raise RequestError(
+                    400, "invalid_batch", "commands must be a non-empty list"
+                )
+            with self.context.review_lock:
+                apply_batch = getattr(self.context.review, "apply_batch", None)
+                if callable(apply_batch):
+                    decisions = apply_batch(commands)
+                else:
+                    decisions = [
+                        self.context.review.apply(command) for command in commands
+                    ]
+            self._send_json({"decisions": _public_value(decisions)})
             return
         if path == "/api/undo":
             with self.context.review_lock:
@@ -798,48 +814,56 @@ class ReviewRequestHandler(BaseHTTPRequestHandler):
 
     def _session(self) -> dict[str, Any]:
         with self.context.review_lock:
-            views = []
-            for page in self.context.pages:
-                view = self.context.review.read(page.number, include=SESSION_INCLUDES)
-                if not isinstance(view, Mapping):
-                    raise ReviewStateError("review page view must be an object")
-                views.append(view)
-            summaries = []
-            pending_keys: set[tuple[str, str, str]] = set()
-            for page, view in zip(self.context.pages, views):
-                (
-                    candidate_count,
-                    pending_count,
-                    accepted_count,
-                    ignored_count,
-                ) = self._page_counts(view)
-                pending_keys.update(
-                    self._pending_candidate_keys(view, page_number=page.number)
+            session_summary = getattr(self.context.review, "session_summary", None)
+            if callable(session_summary):
+                summaries, pending_total, can_undo = session_summary(
+                    self.context.ignored_visual_candidates,
+                    self.context.ignored_structure_candidates,
                 )
-                if candidate_count == 0:
-                    status = "empty"
-                elif pending_count:
-                    status = "pending"
-                elif accepted_count:
-                    status = "accepted"
-                elif ignored_count == candidate_count:
-                    status = "ignored"
-                else:
-                    status = "accepted"
-                summaries.append(
-                    {
-                        "number": page.number,
-                        "status": status,
-                        "pending_count": pending_count,
-                        "candidate_count": candidate_count,
-                    }
-                )
-            can_undo = self._can_undo(views)
+            else:
+                views = []
+                for page in self.context.pages:
+                    view = self.context.review.read(page.number, include=SESSION_INCLUDES)
+                    if not isinstance(view, Mapping):
+                        raise ReviewStateError("review page view must be an object")
+                    views.append(view)
+                summaries = []
+                pending_keys: set[tuple[str, str, str]] = set()
+                for page, view in zip(self.context.pages, views):
+                    (
+                        candidate_count,
+                        pending_count,
+                        accepted_count,
+                        ignored_count,
+                    ) = self._page_counts(view)
+                    pending_keys.update(
+                        self._pending_candidate_keys(view, page_number=page.number)
+                    )
+                    if candidate_count == 0:
+                        status = "empty"
+                    elif pending_count:
+                        status = "pending"
+                    elif accepted_count:
+                        status = "accepted"
+                    elif ignored_count == candidate_count:
+                        status = "ignored"
+                    else:
+                        status = "accepted"
+                    summaries.append(
+                        {
+                            "number": page.number,
+                            "status": status,
+                            "pending_count": pending_count,
+                            "candidate_count": candidate_count,
+                        }
+                    )
+                pending_total = len(pending_keys)
+                can_undo = self._can_undo(views)
         return {
             "title": self.context.title,
             "schema_version": self.context.schema_version,
             "pages": summaries,
-            "totals": {"pages": len(self.context.pages), "pending": len(pending_keys)},
+            "totals": {"pages": len(self.context.pages), "pending": pending_total},
             "can_undo": can_undo,
         }
 

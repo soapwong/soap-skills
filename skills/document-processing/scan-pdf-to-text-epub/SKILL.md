@@ -20,6 +20,18 @@ PYTHON=<工作区 Python 可执行文件>
 
 编辑书籍配置前，先阅读 [references/config-schema.md](references/config-schema.md)。
 
+## 执行模式选择（快速模式 vs 出版级精修模式）
+
+根据需求在速度和精修深度之间选择工作流：
+
+- **快速模式（日常自读 / 批量转换，显著减少大模型读图轮次与等待时间）**：
+  1. `prepare_scan.py` 默认启用多进程（`--workers 0` 自动分配）和 `--no-cls`（跳过正置页面的文字方向分类）。
+  2. 运行 `inspect_scan.py ... --with-reports`，一次读入全书并并行生成视觉候选、OCR 质量报告（`review/ocr-quality.json`）与结构建议（`review/structure-suggestions.json`）。
+  3. 复核时优先依据 `inspection.json`、`ocr-quality.json`、`structure-suggestions.json` 的高/中风险摘要和 `visual-candidates-*.png` 联系表处理问题，不必让 Agent 逐张盲扫全书所有 `all-pages/pages-*.png`。
+  4. 调框迭代期使用 `validate_epub.py $CONFIG --skip-external` 快速校验内部结构与正文（未改动裁切框的视觉会自动命中缓存）；最终确认后再补跑完整外部校验。
+- **出版级精修模式（正式发布 / 复杂版式 / 零漏图要求）**：
+  - 严格逐张检查 `review/all-pages/` 联系表、使用第 7 步本地复核工作台精调边界、连续构建两次核对 SHA-256，并在发布前执行 `validate_epub.py ... --require-epubcheck`。
+
 ## 工作流程
 
 ### 1. 准备扫描文件
@@ -30,16 +42,19 @@ PYTHON=<工作区 Python 可执行文件>
 & $PYTHON "$SKILL_DIR\scripts\prepare_scan.py" $PDF --work-dir $WORK_DIR --ocr-mode auto
 ```
 
+默认自动分配多进程（`--workers 0`）并关闭方向分类（`--no-cls`），且通过 `--ocr-backend auto` 自动探测可用的 CUDA / DirectML / OpenVINO 加速后端（也可显式指定 `cpu`、`cuda`、`directml`、`openvino`）。若书页存在倒置或旋转页，传 `--use-cls`；需要限制并发或单线程调试时传 `--workers 1`。
+
 只有脚本判断内嵌文本层可用时才使用它。纯扫描文件交给脚本选择 RapidOCR。检查脚本报告的识别模式，不要因为页面看起来像扫描图就假定它没有隐藏文本层。
 
 ### 2. 生成检查材料
 
 ```powershell
 & $PYTHON "$SKILL_DIR\scripts\inspect_scan.py" "$WORK_DIR\manifest.json" `
-  --title $TITLE --author $AUTHOR --publisher $PUBLISHER --publication-date $DATE
+  --title $TITLE --author $AUTHOR --publisher $PUBLISHER --publication-date $DATE `
+  --with-reports
 ```
 
-脚本会生成：
+传入 `--with-reports` 时会在生成配置后顺便输出第 5 步的 OCR 质量报告与第 6 步的结构建议；需要控制并行度时可传 `--workers`。脚本会生成：
 
 - `inspection.json`：自动视觉候选、可能的图表标题和文章日期。视觉候选包含建议框、类别、启发式置信度、发现原因和稳定编号。
 - `book-config.json`：本书专用配置。新候选会作为默认禁用的视觉项写入初始配置，必须人工确认后才能启用。
@@ -145,7 +160,7 @@ PYTHON=<工作区 Python 可执行文件>
 命令会输出并打开一个 `http://127.0.0.1:<端口>/` 地址。页面序列、扫描页画布和复核面板分别用于：
 
 - 接受或带理由忽略视觉候选，新增人工视觉，并拖动或精确填写裁切框、文字排除框和插入锚点。
-- 接受或带理由忽略结构候选，新增、更新或删除章节起点。
+- 接受或带理由忽略结构候选，新增、更新或删除章节起点；高置信度结构候选（`>= 0.85`）支持一键批量接受。
 - 查看并记录 OCR 风险、正文保留检查和图内文字禁止泄漏检查。
 - 使用撤销恢复最近决定；撤销历史在关闭并重新打开工作台后仍保留。
 
@@ -168,7 +183,7 @@ $CONFIG = "$WORK_DIR\book-config.reviewed.json"
 & $PYTHON "$SKILL_DIR\scripts\review_visuals.py" $CONFIG
 ```
 
-构建结果必须同时包含 EPUB 和配套 TXT。检查每一张生成视觉联系表；如果标签、边框、图例或相邻正文靠近裁切边缘，还要单独打开该图片检查。
+构建结果必须同时包含 EPUB 和配套 TXT，并在 `nav.xhtml` 中自动生成标准 EPUB 3 `page-list` 原书页码导航。需要兼顾预处理速度与高清晰度插图时，可先用较低 `--dpi`（如 `144`）预处理，再在构建时传 `--visual-dpi 240`（或配置 `visual_dpi`）从源 PDF 按需高清裁图。检查每一张生成视觉联系表；如果标签、边框、图例或相邻正文靠近裁切边缘，还要单独打开该图片检查。
 
 正式构建必须包含稳定的 `publication.identifier` 和显式 `publication.modified_utc`。封面可以从源页裁切，也可以读取本地 PNG/JPEG；构建器会生成 `cover-image` 声明，并在 `visible: true` 时把 `cover.xhtml` 放入书脊。封面不进入正文 `visuals`，源页封面允许覆盖整页。
 
@@ -180,10 +195,10 @@ $CONFIG = "$WORK_DIR\book-config.reviewed.json"
 
 ### 9. 反复校验
 
-平时调整配置时运行内部结构和正文校验：
+平时调整配置时运行内部结构和正文校验（迭代期可加 `--skip-external` 跳过 JVM/EPUBCheck 启动开销，但不可与 `--require-epubcheck` 同用）：
 
 ```powershell
-& $PYTHON "$SKILL_DIR\scripts\validate_epub.py" $CONFIG
+& $PYTHON "$SKILL_DIR\scripts\validate_epub.py" $CONFIG --skip-external
 ```
 
 每次修改图片边界或文本清理规则后都要运行校验，最终重建后再运行一次。校验不通过时不得报告完成。

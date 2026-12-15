@@ -8,6 +8,7 @@ from disk, and its report contains only stable, path-free evidence.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import importlib.metadata
 import json
@@ -584,17 +585,22 @@ def run_external_validation(
         if _same_path(final_epub, report_target):
             raise ValidationInputError("report_must_differ_from_epub")
 
-    report = ValidationReport(
-        epub_sha256=_sha256(final_epub),
-        epubcheck=_run_epubcheck(
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        sha_future = executor.submit(_sha256, final_epub)
+        epubcheck_future = executor.submit(
+            _run_epubcheck,
             final_epub,
             java=java,
             epubcheck_jar=epubcheck_jar,
             timeout_seconds=timeout_seconds,
-        ),
-        ebooklib=_run_ebooklib(final_epub),
-        require_epubcheck=require_epubcheck,
-    )
+        )
+        ebooklib_future = executor.submit(_run_ebooklib, final_epub)
+        report = ValidationReport(
+            epub_sha256=sha_future.result(),
+            epubcheck=epubcheck_future.result(),
+            ebooklib=ebooklib_future.result(),
+            require_epubcheck=require_epubcheck,
+        )
     if report_path is not None:
         write_report(report, report_path)
     return report

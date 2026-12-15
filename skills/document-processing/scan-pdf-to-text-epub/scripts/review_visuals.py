@@ -50,7 +50,7 @@ def main() -> int:
             draw.rectangle((x, y, x + cell_width - 1, y + cell_height - 1), outline="#aaaaaa")
         number = start // per_sheet + 1
         output = output_dir / f"visuals-{number:02d}.png"
-        sheet.save(output, format="PNG", optimize=True)
+        sheet.save(output, format="PNG", optimize=False, compress_level=1)
         print(f"wrote {output}")
     print(f"visuals: {len(files)}")
     return 0

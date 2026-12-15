@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
+import io
 import json
 import math
+import os
 import re
 import sys
 import uuid
@@ -40,6 +43,10 @@ REVIEW_REASON_CODES = {
 
 HASH_CHUNK_SIZE = 1024 * 1024
 PAGE_FALLBACK_HASH_VERSION = b"scan-pdf-to-text-epub:page-content:v1"
+CONTACT_COLUMNS = 4
+CONTACT_CELL_WIDTH = 310
+CONTACT_CELL_HEIGHT = 440
+THUMBNAIL_BOX = (CONTACT_CELL_WIDTH - 16, CONTACT_CELL_HEIGHT - 34)
 
 
 def parse_args() -> argparse.Namespace:
@@ -55,6 +62,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--publication-id")
     parser.add_argument("--modified-utc")
     parser.add_argument("--overwrite-config", action="store_true")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=0,
+        help="Worker processes for visual detection and thumbnails (0 = auto, 1 = sequential).",
+    )
+    parser.add_argument(
+        "--with-reports",
+        action="store_true",
+        help="Also generate ocr-quality and structure-suggestions reports after inspection.",
+    )
     return parser.parse_args()
 
 
@@ -73,35 +91,112 @@ def nearby_lines(lines: list[dict[str, Any]], index: int) -> list[str]:
     return [line["text"] for line in lines[start:end]]
 
 
-def visual_candidates(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _attach_captions_for_page(
+    page: dict[str, Any],
+    payload: dict[str, Any],
+    page_candidates: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    lines = payload.get("lines", [])
+    for index, line in enumerate(lines):
+        match = CAPTION_PATTERN.match(line["text"])
+        if not match:
+            continue
+        kind = "figure" if match.group(1) == "图" else "table"
+        page_candidates = attach_caption_candidate(
+            page_candidates,
+            page=int(page["page"]),
+            kind=kind,
+            line=line,
+            line_index=index,
+            nearby=nearby_lines(lines, index),
+            pdf_width=float(payload["pdf_width"]),
+            pdf_height=float(payload["pdf_height"]),
+        )
+    return page_candidates
+
+
+def _make_thumbnail(source: Image.Image) -> Image.Image:
+    rgb = source if source.mode == "RGB" else source.convert("RGB")
+    return ImageOps.contain(rgb, THUMBNAIL_BOX, method=Image.Resampling.BILINEAR)
+
+
+def _inspect_page_worker(
+    task: tuple[dict[str, Any], dict[str, Any]],
+) -> tuple[int, list[dict[str, Any]], bytes]:
+    page, payload = task
+    with Image.open(Path(page["image"])) as source:
+        page_candidates = detect_visual_candidates(page, payload, source_image=source)
+        thumb = _make_thumbnail(source)
+    page_candidates = _attach_captions_for_page(page, payload, page_candidates)
+    buffer = io.BytesIO()
+    thumb.save(buffer, format="PNG", optimize=False, compress_level=1)
+    return int(page["page"]), page_candidates, buffer.getvalue()
+
+
+def visual_candidates(
+    pages: list[dict[str, Any]],
+    *,
+    payloads_by_page: dict[int, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     for page in pages:
-        payload = load_page(Path(page["text"]))
+        page_number = int(page["page"])
+        payload = (
+            payloads_by_page[page_number]
+            if payloads_by_page is not None and page_number in payloads_by_page
+            else load_page(Path(page["text"]))
+        )
         page_candidates = detect_visual_candidates(page, payload)
-        lines = payload.get("lines", [])
-        for index, line in enumerate(lines):
-            match = CAPTION_PATTERN.match(line["text"])
-            if not match:
-                continue
-            kind = "figure" if match.group(1) == "图" else "table"
-            page_candidates = attach_caption_candidate(
-                page_candidates,
-                page=int(page["page"]),
-                kind=kind,
-                line=line,
-                line_index=index,
-                nearby=nearby_lines(lines, index),
-                pdf_width=float(payload["pdf_width"]),
-                pdf_height=float(payload["pdf_height"]),
-            )
+        page_candidates = _attach_captions_for_page(page, payload, page_candidates)
         candidates.extend(page_candidates)
     return sorted(candidates, key=lambda item: (item["page"], item["box"][1], item["box"][0]))
 
 
-def article_candidates(pages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _visual_candidates_and_thumbnails(
+    pages: list[dict[str, Any]],
+    payloads_by_page: dict[int, dict[str, Any]],
+    workers: int,
+) -> tuple[list[dict[str, Any]], dict[int, bytes | Image.Image]]:
+    candidates: list[dict[str, Any]] = []
+    thumbnails: dict[int, bytes | Image.Image] = {}
+
+    if workers > 1 and len(pages) >= 8:
+        tasks = [(page, payloads_by_page[int(page["page"])]) for page in pages]
+        with ProcessPoolExecutor(max_workers=min(workers, len(pages))) as executor:
+            for page_number, page_candidates, thumb_bytes in executor.map(
+                _inspect_page_worker, tasks
+            ):
+                candidates.extend(page_candidates)
+                thumbnails[page_number] = thumb_bytes
+    else:
+        for page in pages:
+            page_number = int(page["page"])
+            payload = payloads_by_page[page_number]
+            with Image.open(Path(page["image"])) as source:
+                page_candidates = detect_visual_candidates(
+                    page, payload, source_image=source
+                )
+                thumbnails[page_number] = _make_thumbnail(source)
+            page_candidates = _attach_captions_for_page(page, payload, page_candidates)
+            candidates.extend(page_candidates)
+
+    candidates.sort(key=lambda item: (item["page"], item["box"][1], item["box"][0]))
+    return candidates, thumbnails
+
+
+def article_candidates(
+    pages: list[dict[str, Any]],
+    *,
+    payloads_by_page: dict[int, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     for page in pages:
-        payload = load_page(Path(page["text"]))
+        page_number = int(page["page"])
+        payload = (
+            payloads_by_page[page_number]
+            if payloads_by_page is not None and page_number in payloads_by_page
+            else load_page(Path(page["text"]))
+        )
         lines = payload.get("lines", [])
         page_candidates: list[dict[str, Any]] = []
         for index, line in enumerate(lines):
@@ -134,8 +229,11 @@ def annotate_candidate_page(
     page: dict[str, Any],
     candidates: list[dict[str, Any]],
     output: Path,
-) -> None:
-    payload = load_page(Path(page["text"]))
+    *,
+    payload: dict[str, Any] | None = None,
+) -> Image.Image:
+    if payload is None:
+        payload = load_page(Path(page["text"]))
     with Image.open(page["image"]) as source:
         image = source.convert("RGB")
     draw = ImageDraw.Draw(image)
@@ -174,33 +272,51 @@ def annotate_candidate_page(
             )
             draw.rectangle(caption_box, outline=(220, 30, 30), width=3)
     output.parent.mkdir(parents=True, exist_ok=True)
-    image.save(output, format="PNG", optimize=True)
+    image.save(output, format="PNG", optimize=False, compress_level=1)
+    return _make_thumbnail(image)
+
+
+def _load_thumbnail(item: Path | bytes | Image.Image) -> Image.Image:
+    if isinstance(item, Image.Image):
+        return item
+    if isinstance(item, bytes):
+        with Image.open(io.BytesIO(item)) as source:
+            return source.convert("RGB")
+    with Image.open(item) as source:
+        return _make_thumbnail(source)
 
 
 def make_contact_sheets(
-    images: list[tuple[Path, str]], output_dir: Path, prefix: str, per_sheet: int = 20
+    images: list[tuple[Path | bytes | Image.Image, str]],
+    output_dir: Path,
+    prefix: str,
+    per_sheet: int = 20,
 ) -> None:
-    columns = 4
-    cell_width = 310
-    cell_height = 440
+    columns = CONTACT_COLUMNS
+    cell_width = CONTACT_CELL_WIDTH
+    cell_height = CONTACT_CELL_HEIGHT
     output_dir.mkdir(parents=True, exist_ok=True)
     for start in range(0, len(images), per_sheet):
         subset = images[start : start + per_sheet]
         rows = math.ceil(len(subset) / columns)
         sheet = Image.new("RGB", (columns * cell_width, rows * cell_height), "white")
         draw = ImageDraw.Draw(sheet)
-        for index, (path, label) in enumerate(subset):
+        for index, (item, label) in enumerate(subset):
             column = index % columns
             row = index // columns
             x = column * cell_width
             y = row * cell_height
-            with Image.open(path) as source:
-                thumb = ImageOps.contain(source.convert("RGB"), (cell_width - 16, cell_height - 34))
+            thumb = _load_thumbnail(item)
             sheet.paste(thumb, (x + (cell_width - thumb.width) // 2, y + 28))
             draw.text((x + 8, y + 8), label, fill="black")
             draw.rectangle((x, y, x + cell_width - 1, y + cell_height - 1), outline="#aaaaaa")
         number = start // per_sheet + 1
-        sheet.save(output_dir / f"{prefix}-{number:02d}.png", format="PNG", optimize=True)
+        sheet.save(
+            output_dir / f"{prefix}-{number:02d}.png",
+            format="PNG",
+            optimize=False,
+            compress_level=1,
+        )
 
 
 def archive_generated_images(
@@ -296,11 +412,6 @@ def make_config(
     modified_utc = args.modified_utc if args.modified_utc is not None else ""
     visuals = []
     for candidate in candidates:
-        payload_path = resolve_manifest_path(
-            manifest_path, manifest["pages"][candidate["page"] - 1]["text"]
-        )
-        payload = load_page(payload_path)
-        width = payload["pdf_width"]
         visuals.append(
             {
                 "candidate_id": candidate["candidate_id"],
@@ -351,23 +462,36 @@ def make_config(
     }
 
 
+def _resolve_workers(requested: int) -> int:
+    if requested > 0:
+        return requested
+    return min(4, max(1, (os.cpu_count() or 1) // 2))
+
+
 def main() -> int:
     args = parse_args()
+    if args.workers < 0:
+        raise SystemExit("--workers must be >= 0")
     manifest_path = args.manifest.resolve()
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     pages = []
+    payloads_by_page: dict[int, dict[str, Any]] = {}
     for raw_page in manifest["pages"]:
         page = dict(raw_page)
         page["image"] = str(resolve_manifest_path(manifest_path, page["image"]))
         page["text"] = str(resolve_manifest_path(manifest_path, page["text"]))
         pages.append(page)
+        payloads_by_page[int(page["page"])] = load_page(Path(page["text"]))
     work_dir = resolve_manifest_path(manifest_path, manifest["work_dir"]).resolve()
     review_dir = work_dir / "review"
     candidate_pages_dir = review_dir / "candidate-pages"
     all_pages_dir = review_dir / "all-pages"
 
-    visuals = visual_candidates(pages)
-    articles = article_candidates(pages)
+    workers = _resolve_workers(args.workers)
+    visuals, page_thumbnails = _visual_candidates_and_thumbnails(
+        pages, payloads_by_page, workers
+    )
+    articles = article_candidates(pages, payloads_by_page=payloads_by_page)
     inspection_path = work_dir / "inspection.json"
     previous_revision = "untracked"
     previous_bytes: bytes | None = None
@@ -397,16 +521,23 @@ def main() -> int:
     by_page: dict[int, list[dict[str, Any]]] = {}
     for candidate in visuals:
         by_page.setdefault(candidate["page"], []).append(candidate)
-    annotated: list[tuple[Path, str]] = []
+    annotated: list[tuple[Path | bytes | Image.Image, str]] = []
     for page_number, page_candidates in sorted(by_page.items()):
         page = pages[page_number - 1]
         output = candidate_pages_dir / f"page-{page_number:04d}.png"
-        annotate_candidate_page(page, page_candidates, output)
-        annotated.append((output, f"page {page_number}"))
+        thumb = annotate_candidate_page(
+            page,
+            page_candidates,
+            output,
+            payload=payloads_by_page[page_number],
+        )
+        annotated.append((thumb, f"page {page_number}"))
     if annotated:
         make_contact_sheets(annotated, review_dir, "visual-candidates", per_sheet=12)
 
-    all_pages = [(Path(page["image"]), f"page {page['page']}") for page in pages]
+    all_pages: list[tuple[Path | bytes | Image.Image, str]] = [
+        (page_thumbnails[int(page["page"])], f"page {page['page']}") for page in pages
+    ]
     make_contact_sheets(all_pages, all_pages_dir, "pages")
 
     config_path = (args.config or work_dir / "book-config.json").resolve()
@@ -431,6 +562,17 @@ def main() -> int:
     print(f"visual candidates: {len(visuals)}")
     print(f"article/date candidates: {len(articles)}")
     print(f"review sheets: {review_dir}")
+
+    if args.with_reports:
+        import ocr_quality
+        import structure_inference
+
+        ocr_json, ocr_md = ocr_quality.write_report(config_path)
+        struct_json, struct_md = structure_inference.write_report(config_path)
+        print(f"wrote {ocr_json}")
+        print(f"wrote {ocr_md}")
+        print(f"wrote {struct_json}")
+        print(f"wrote {struct_md}")
     return 0
 
 

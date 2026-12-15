@@ -68,6 +68,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="release gate: require both EPUBCheck and ebooklib to pass; skipped/fail/error block",
     )
+    parser.add_argument(
+        "--skip-external",
+        action="store_true",
+        help="skip EPUBCheck and ebooklib during iterative tuning (cannot combine with --require-epubcheck)",
+    )
     return parser.parse_args()
 
 
@@ -124,10 +129,13 @@ def _load_inputs(config_path: Path) -> tuple[LoadedInputs, dict[int, dict[str, A
         image_path = Path(page["image"])
         if not image_path.is_absolute():
             image_path = manifest_path.parent / image_path
-        payload = json.loads(text_path.read_text(encoding="utf-8"))
-        if not isinstance(payload, Mapping):
-            raise ValidationError("OCR page payload must be an object")
-        merged_page = {**payload, **page}
+        if "pdf_width" in page and "pdf_height" in page:
+            merged_page = dict(page)
+        else:
+            payload = json.loads(text_path.read_text(encoding="utf-8"))
+            if not isinstance(payload, Mapping):
+                raise ValidationError("OCR page payload must be an object")
+            merged_page = {**payload, **page}
         merged_page["text"] = str(text_path)
         merged_page["image"] = str(image_path)
         pages[int(page["page"])] = merged_page
@@ -195,6 +203,8 @@ def validate_reference(
     parsed: dict[str, ET.Element],
     source: str,
     reference: str,
+    *,
+    archive_names: set[str] | None = None,
 ) -> None:
     check(
         isinstance(reference, str) and reference != "",
@@ -210,7 +220,8 @@ def validate_reference(
         target not in {"", ".", ".."} and not target.startswith("../"),
         f"reference escapes EPUB container: {source} -> {reference}",
     )
-    check(target in archive.namelist(), f"missing reference: {source} -> {reference}")
+    names = archive_names if archive_names is not None else set(archive.namelist())
+    check(target in names, f"missing reference: {source} -> {reference}")
     if fragment:
         check(target in parsed, f"cannot inspect fragment target: {reference}")
         ids = {element.attrib.get("id") for element in parsed[target].iter()}
@@ -221,13 +232,17 @@ def validate_xhtml_references(
     archive: zipfile.ZipFile,
     parsed: dict[str, ET.Element],
     path: str,
+    *,
+    archive_names: set[str] | None = None,
 ) -> None:
     root = parsed[path]
     for element in root.iter():
         for attribute in ("href", "src"):
             reference = element.attrib.get(attribute)
             if reference is not None:
-                validate_reference(archive, parsed, path, reference)
+                validate_reference(
+                    archive, parsed, path, reference, archive_names=archive_names
+                )
 
 
 CSS_WHITESPACE = {" ", "\t", "\n", "\r", "\f"}
@@ -390,13 +405,17 @@ def _validate_css_references(
     parsed: dict[str, ET.Element],
     manifest_paths: set[str],
     path: str,
+    *,
+    archive_names: set[str] | None = None,
 ) -> None:
     try:
         css = archive.read(path).decode("utf-8")
     except UnicodeDecodeError as error:
         raise ValidationError(f"CSS resource is not valid UTF-8: {path}") from error
     for reference in _scan_css_references(css, path):
-        validate_reference(archive, parsed, path, reference)
+        validate_reference(
+            archive, parsed, path, reference, archive_names=archive_names
+        )
         target, _ = target_path(path, reference)
         check(
             target in manifest_paths,
@@ -409,6 +428,8 @@ def validate_navigation(
     parsed: dict[str, ET.Element],
     nav_path: str,
     spine_paths: list[str],
+    *,
+    archive_names: set[str] | None = None,
 ) -> None:
     root = parsed[nav_path]
     toc_attribute = f"{EPUB_NS}type"
@@ -428,7 +449,9 @@ def validate_navigation(
     check(links, "navigation toc must contain links")
     for link in links:
         reference = link.attrib.get("href", "")
-        validate_reference(archive, parsed, nav_path, reference)
+        validate_reference(
+            archive, parsed, nav_path, reference, archive_names=archive_names
+        )
         target, _ = target_path(nav_path, reference)
         check(target in spine_paths, "navigation toc link must target a spine document")
 
@@ -625,7 +648,10 @@ def _validate_cover(
     package: ET.Element,
     publication: Publication,
     cover_items: list[ET.Element],
+    *,
+    archive_names: set[str] | None = None,
 ) -> str | None:
+    names = archive_names if archive_names is not None else set(archive.namelist())
     package_dir = posixpath.dirname(package_path)
     cover_document_path = posixpath.join(package_dir, "cover.xhtml")
     cover_document_items = [
@@ -636,7 +662,7 @@ def _validate_cover(
     if publication.cover is None:
         check(not cover_items, "cover-image is present without a configured cover")
         check(
-            not cover_document_items and cover_document_path not in archive.namelist(),
+            not cover_document_items and cover_document_path not in names,
             "cover.xhtml is present without a configured cover",
         )
         return None
@@ -657,7 +683,7 @@ def _validate_cover(
 
     if not publication.cover.visible:
         check(
-            not cover_document_items and cover_document_path not in archive.namelist(),
+            not cover_document_items and cover_document_path not in names,
             "non-visible cover must not include cover.xhtml",
         )
         return None
@@ -676,7 +702,9 @@ def _validate_cover(
     check(len(images) == 1, "cover.xhtml must contain exactly one image")
     image = images[0]
     reference = image.attrib.get("src", "")
-    validate_reference(archive, parsed, cover_document_path, reference)
+    validate_reference(
+        archive, parsed, cover_document_path, reference, archive_names=names
+    )
     referenced_path, _ = target_path(cover_document_path, reference)
     check(referenced_path == cover_path, "cover.xhtml does not reference cover-image")
     check(image.attrib.get("alt") == publication.cover.alt, "cover alt text mismatch")
@@ -688,6 +716,8 @@ def _validate_manifest_references(
     parsed: dict[str, ET.Element],
     manifest: dict[str, str],
     manifest_items: list[ET.Element],
+    *,
+    archive_names: set[str] | None = None,
 ) -> None:
     manifest_paths = set(manifest.values())
     for item in manifest_items:
@@ -695,13 +725,23 @@ def _validate_manifest_references(
         media_type = item.attrib.get("media-type", "")
         if media_type == "application/xhtml+xml":
             check(path in parsed, f"XHTML manifest resource is not parseable: {path}")
-            validate_xhtml_references(archive, parsed, path)
+            validate_xhtml_references(
+                archive, parsed, path, archive_names=archive_names
+            )
         elif media_type == "text/css":
-            _validate_css_references(archive, parsed, manifest_paths, path)
+            _validate_css_references(
+                archive, parsed, manifest_paths, path, archive_names=archive_names
+            )
         elif media_type == "application/x-dtbncx+xml":
             check(path in parsed, f"NCX manifest resource is not parseable: {path}")
             for content in parsed[path].findall(f".//{NCX_NS}content"):
-                validate_reference(archive, parsed, path, content.attrib.get("src", ""))
+                validate_reference(
+                    archive,
+                    parsed,
+                    path,
+                    content.attrib.get("src", ""),
+                    archive_names=archive_names,
+                )
 
 
 def validate_package(
@@ -753,12 +793,13 @@ def validate_package(
         )
         check(target not in manifest.values(), f"duplicate manifest resource: {target}")
         manifest[item_id] = target
+    archive_names = set(archive.namelist())
     package_dir = posixpath.dirname(package_path)
     paths = set(manifest.values())
     for path in paths:
-        check(path in archive.namelist(), f"manifest resource is missing: {path}")
+        check(path in archive_names, f"manifest resource is missing: {path}")
     expected_names = {MIMETYPE, CONTAINER_PATH, package_path} | paths
-    check(set(archive.namelist()) == expected_names, "undeclared or unpacked EPUB resource")
+    check(archive_names == expected_names, "undeclared or unpacked EPUB resource")
     nav_items = [item for item in manifest_items if "nav" in item.attrib.get("properties", "").split()]
     check(len(nav_items) == 1, "manifest must contain exactly one navigation document")
     nav_path = manifest[nav_items[0].attrib["id"]]
@@ -785,6 +826,7 @@ def validate_package(
         package,
         publication,
         cover_items,
+        archive_names=archive_names,
     )
     spine_ids = [
         item.attrib.get("idref", "")
@@ -794,7 +836,9 @@ def validate_package(
     spine_element = package.find(f"{OPF_NS}spine")
     check(spine_element is not None, "package has no spine")
     spine_paths = [manifest[item_id] for item_id in spine_ids]
-    validate_navigation(archive, parsed, nav_path, spine_paths)
+    validate_navigation(
+        archive, parsed, nav_path, spine_paths, archive_names=archive_names
+    )
     if publication.cover is not None and publication.cover.visible:
         linear_ids = [
             item.attrib.get("idref", "")
@@ -829,6 +873,7 @@ def validate_documents(
     output_txt_path: Path,
     cover_document_path: str | None,
 ) -> str:
+    archive_names = set(archive.namelist())
     body_parts: list[str] = []
     figures: dict[str, tuple[str, ET.Element]] = {}
     for path in spine_paths:
@@ -856,7 +901,7 @@ def validate_documents(
         check(image is not None, f"missing image element: {visual.id}")
         check(image.attrib.get("alt") == visual.caption, f"alt text mismatch: {visual.id}")
         source_path, _ = target_path(figure_path, image.attrib.get("src", ""))
-        check(source_path in archive.namelist(), f"missing image data: {visual.id}")
+        check(source_path in archive_names, f"missing image data: {visual.id}")
         check(source_path in visual_asset_paths, f"visual image is not a declared visual asset: {visual.id}")
         data = archive.read(source_path)
         check(len(data) >= 1000, f"image is empty or implausibly small: {visual.id}")
@@ -869,8 +914,21 @@ def validate_documents(
             raise ValidationError(f"invalid image {visual.id}: {error}") from error
         check(image_format == "PNG" and width >= 200 and height >= 60, f"bad image dimensions: {visual.id}")
         with Image.open(page_map[visual.page]["image"]) as page_image:
+            dpi_scale = 1.0
+            raw_visual_dpi = config.get("visual_dpi")
+            raw_manifest_dpi = manifest.get("dpi", 180)
+            if (
+                isinstance(raw_visual_dpi, int)
+                and not isinstance(raw_visual_dpi, bool)
+                and raw_visual_dpi > 0
+                and isinstance(raw_manifest_dpi, (int, float))
+                and raw_manifest_dpi > 0
+                and raw_visual_dpi > raw_manifest_dpi
+            ):
+                dpi_scale = raw_visual_dpi / float(raw_manifest_dpi)
             check(
-                width < page_image.width * 0.95 or height < page_image.height * 0.95,
+                width < page_image.width * dpi_scale * 0.95
+                or height < page_image.height * dpi_scale * 0.95,
                 f"page-sized image is forbidden: {visual.id}",
             )
 
@@ -885,12 +943,13 @@ def validate_documents(
         check(actual_date == date, f"article date mismatch: {index}")
 
     body_text = "\n".join(body_parts)
-    check(compact(body_text) == compact(output_txt_path.read_text(encoding="utf-8")), "TXT and EPUB body differ")
+    compact_body = compact(body_text)
+    check(compact_body == compact(output_txt_path.read_text(encoding="utf-8")), "TXT and EPUB body differ")
     for item in config.get("text_checks", []):
         expected = item if isinstance(item, str) else item["contains"]
-        check(compact(expected) in compact(body_text), f"required searchable text is missing: {expected}")
+        check(compact(expected) in compact_body, f"required searchable text is missing: {expected}")
     for forbidden in config.get("forbidden_text", []):
-        check(compact(forbidden) not in compact(body_text), f"forbidden OCR leakage found: {forbidden}")
+        check(compact(forbidden) not in compact_body, f"forbidden OCR leakage found: {forbidden}")
     return body_text
 
 
@@ -942,6 +1001,9 @@ def validate_text_samples(
 
 def main() -> int:
     args = parse_args()
+    if args.skip_external and args.require_epubcheck:
+        print("FAIL: --skip-external cannot be combined with --require-epubcheck")
+        return 1
     try:
         loaded, _pages = _load_inputs(args.config)
         if args.external_report is not None:
@@ -952,6 +1014,7 @@ def main() -> int:
         output_txt_path = _resolved_path(config.get("output_txt"), loaded.config_path.parent, "output_txt")
         visuals = expected_visuals(config, manifest)
         with zipfile.ZipFile(epub_path) as archive:
+            archive_names = set(archive.namelist())
             package_path, package, parsed = parse_archive(archive)
             spine_paths, manifest_paths, visual_asset_paths = validate_package(
                 archive,
@@ -962,7 +1025,13 @@ def main() -> int:
                 len(visuals),
             )
             manifest_items = package.findall(f"{OPF_NS}manifest/{OPF_NS}item")
-            _validate_manifest_references(archive, parsed, manifest_paths, manifest_items)
+            _validate_manifest_references(
+                archive,
+                parsed,
+                manifest_paths,
+                manifest_items,
+                archive_names=archive_names,
+            )
             cover_document_path = (
                 posixpath.join(posixpath.dirname(package_path), "cover.xhtml")
                 if loaded.publication.cover is not None
@@ -982,13 +1051,16 @@ def main() -> int:
             )
         validate_candidate_coverage(config, loaded.config_path.parent)
         sample_count = validate_text_samples(body_text, config, manifest)
-        external_report = run_external_validation(
-            epub_path,
-            java=args.java,
-            epubcheck_jar=args.epubcheck_jar,
-            report_path=args.external_report,
-            require_epubcheck=args.require_epubcheck,
-        )
+        if args.skip_external:
+            external_report = None
+        else:
+            external_report = run_external_validation(
+                epub_path,
+                java=args.java,
+                epubcheck_jar=args.epubcheck_jar,
+                report_path=args.external_report,
+                require_epubcheck=args.require_epubcheck,
+            )
     except (
         ValidationError,
         KeyError,
@@ -1006,7 +1078,12 @@ def main() -> int:
         f"PASS: EPUB structure, searchable text, {len(visuals)} visuals, candidate coverage, "
         f"{sample_count} sampled pages; internal checks passed"
     )
-    if external_report.status == "pass":
+    if external_report is None:
+        print(
+            "WARN: external validation skipped (--skip-external); "
+            "not complete EPUB 3 validation"
+        )
+    elif external_report.status == "pass":
         print("PASS: external validation completed")
     elif external_report.blocking:
         print("FAIL: external validation reported a tool failure")

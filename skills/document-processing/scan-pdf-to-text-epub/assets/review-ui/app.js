@@ -17,6 +17,7 @@
     drafts: {},
     localManuals: [],
     drag: null,
+    dragFrameId: 0,
     busy: false,
     requestId: 0
   };
@@ -810,15 +811,23 @@
     var page = state.page.page;
     var candidates = Array.isArray(state.page.visual_candidates) ? state.page.visual_candidates : [];
     var entries = visualEntries();
-    var frame = '<div class="page-sheet" style="--zoom:' + (state.zoom / 100) + ';--page-width:' + escapeAttr(page.width) + ';--page-height:' + escapeAttr(page.height) + '" data-page-sheet>' +
-      '<img src="' + escapeAttr(page.image_url) + '" alt="第 ' + escapeAttr(page.number) + ' 页扫描图" draggable="false">' +
-      '<div class="canvas-overlay">' +
-      candidates.map(candidateOverlayHtml).join("") +
+    var overlayHtml = candidates.map(candidateOverlayHtml).join("") +
       entries.map(visualOverlayHtml).join("") +
       selectedCandidateOverlayHtml(entries) +
-      (state.drag && state.drag.kind === "draw" ? '<div class="drag-preview" style="' + regionStyle(state.drag.box) + '"></div>' : "") +
-      '</div></div>';
-    dom.canvasFrame.innerHTML = frame;
+      (state.drag && state.drag.kind === "draw" ? '<div class="drag-preview" style="' + regionStyle(state.drag.box) + '"></div>' : "");
+    var existingSheet = qs("[data-page-sheet]", dom.canvasFrame);
+    var existingOverlay = existingSheet ? qs(".canvas-overlay", existingSheet) : null;
+    if (existingSheet && existingOverlay && existingSheet.getAttribute("data-page-number") === String(page.number)) {
+      existingSheet.style.setProperty("--zoom", String(state.zoom / 100));
+      existingSheet.style.setProperty("--page-width", valueText(page.width));
+      existingSheet.style.setProperty("--page-height", valueText(page.height));
+      existingOverlay.innerHTML = overlayHtml;
+    } else {
+      var frame = '<div class="page-sheet" style="--zoom:' + (state.zoom / 100) + ';--page-width:' + escapeAttr(page.width) + ';--page-height:' + escapeAttr(page.height) + '" data-page-sheet data-page-number="' + escapeAttr(page.number) + '">' +
+        '<img src="' + escapeAttr(page.image_url) + '" alt="第 ' + escapeAttr(page.number) + ' 页扫描图" draggable="false">' +
+        '<div class="canvas-overlay">' + overlayHtml + '</div></div>';
+      dom.canvasFrame.innerHTML = frame;
+    }
     setText(dom.currentPageNumber, page.number);
     setText(dom.currentPageMeta, page.width + " × " + page.height + " pt");
     var summary = currentPageSummary();
@@ -1010,7 +1019,14 @@
   function renderStructurePanel() {
     var candidates = Array.isArray(state.page.structure_candidates) ? state.page.structure_candidates : [];
     var articles = Array.isArray(state.page.configured_articles) ? state.page.configured_articles : [];
+    var highConfidence = candidates.filter(function (candidate) {
+      return candidate && structureState(candidate) === "pending" && Number(candidate.confidence) >= 0.85;
+    });
+    var batchButton = highConfidence.length
+      ? '<div class="inline-actions"><button class="button button-quiet button-small" type="button" data-action="batch-accept-structure">' + icon("check") + '<span>批量接受高置信度候选（≥0.85，' + escapeHtml(highConfidence.length) + ' 项）</span></button></div>'
+      : "";
     return '<div class="section-heading"><h3>结构候选</h3><span class="count-badge">' + escapeHtml(candidates.length) + '</span></div>' +
+      batchButton +
       '<div class="structure-stack">' + (candidates.length ? candidates.map(structureCardHtml).join("") : '<p class="helper-text">当前页没有结构候选。</p>') + '</div>' +
       chapterFormHtml() +
       '<section class="subsection"><div class="section-heading"><h3>已配置章节</h3><span class="kind-chip">' + escapeHtml(articles.length) + ' 项</span></div><p class="helper-text">已配置章节会按起始页参与正文导航。</p></section>';
@@ -1344,6 +1360,33 @@
       return;
     }
     applyCommand({ type: "manual-visual", visual_id: visualId, decision: "remove", reason: reason }, "手工视觉删除决定已保存");
+  }
+
+  async function batchAcceptStructure() {
+    if (state.busy || !state.page) {
+      return;
+    }
+    var candidates = Array.isArray(state.page.structure_candidates) ? state.page.structure_candidates : [];
+    var commands = candidates.filter(function (candidate) {
+      return candidate && candidate.candidate_id && structureState(candidate) === "pending" && Number(candidate.confidence) >= 0.85;
+    }).map(function (candidate) {
+      return { type: "structure", candidate_id: candidate.candidate_id, decision: "accept" };
+    });
+    if (!commands.length) {
+      return;
+    }
+    state.busy = true;
+    clearErrors();
+    setStatus("正在批量保存高置信度结构候选");
+    updateBusyState();
+    try {
+      await request("/api/apply-batch", { method: "POST", body: { commands: commands } });
+      await refreshAfterChange("已批量接受 " + commands.length + " 项高置信度结构候选");
+    } catch (error) {
+      state.busy = false;
+      setError(error.message || "批量保存失败");
+      updateBusyState();
+    }
   }
 
   function applyStructure(id) {
@@ -1702,7 +1745,14 @@
     } else if (drag.kind === "anchor") {
       updateDraftAnchor(drag.key, drag.startAnchor + dy);
     }
-    renderCanvas();
+    if (!state.dragFrameId && typeof window.requestAnimationFrame === "function") {
+      state.dragFrameId = window.requestAnimationFrame(function () {
+        state.dragFrameId = 0;
+        renderCanvas();
+      });
+    } else if (typeof window.requestAnimationFrame !== "function") {
+      renderCanvas();
+    }
     event.preventDefault();
   }
 
@@ -1710,6 +1760,10 @@
     var drag = state.drag;
     if (!drag || drag.pointerId !== event.pointerId) {
       return;
+    }
+    if (state.dragFrameId && typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(state.dragFrameId);
+      state.dragFrameId = 0;
     }
     if (drag.kind === "draw") {
       var size = pageSize();
@@ -1930,6 +1984,7 @@
       if (name === "save-manual") { saveManual(); return; }
       if (name === "remove-manual") { removeManual(); return; }
       if (name === "accept-structure") { applyStructure(action.getAttribute("data-structure-id")); return; }
+      if (name === "batch-accept-structure") { batchAcceptStructure(); return; }
       if (name === "ignore-structure") { ignoreStructure(action.getAttribute("data-structure-id")); return; }
       if (name === "select-structure") {
         state.selected = { type: "structure", id: action.getAttribute("data-structure-id") };

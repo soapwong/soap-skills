@@ -360,12 +360,22 @@ def _heading_options(page: BookPage) -> list[tuple[str, tuple[int, ...]]]:
     return options
 
 
-def _entry_matches(book: LoadedBook, toc: TocPage) -> list[TitleMatch]:
-    toc_pages = {candidate.page for candidate in _toc_pages(book.pages)}
+def _entry_matches(
+    book: LoadedBook,
+    toc: TocPage,
+    *,
+    toc_pages: Iterable[TocPage] | None = None,
+) -> list[TitleMatch]:
+    resolved_toc_pages = toc_pages if toc_pages is not None else _toc_pages(book.pages)
+    toc_page_numbers = {candidate.page for candidate in resolved_toc_pages}
     options_by_page = {
-        page.page: _heading_options(page)
+        page.page: [
+            (identity_text, line_indexes)
+            for option_text, line_indexes in _heading_options(page)
+            if (identity_text := _identity_text(option_text))
+        ]
         for page in book.pages
-        if page.page not in toc_pages
+        if page.page not in toc_page_numbers
     }
     matches: list[TitleMatch] = []
     previous_page = 0
@@ -373,16 +383,19 @@ def _entry_matches(book: LoadedBook, toc: TocPage) -> list[TitleMatch]:
         target = _identity_text(entry.title)
         if not target:
             continue
+        minimum = 0.95 if len(target) <= 4 else 0.86
         scored: list[tuple[float, int, tuple[int, ...]]] = []
+        matcher = SequenceMatcher(None, target, "", autojunk=False)
         for page_number, options in options_by_page.items():
             if page_number <= previous_page:
                 continue
             best_for_page: tuple[float, tuple[int, ...]] | None = None
-            for option_text, line_indexes in options:
-                option = _identity_text(option_text)
-                if not option:
+            for option, line_indexes in options:
+                matcher.set_seq2(option)
+                floor = max(minimum, best_for_page[0]) if best_for_page is not None else minimum
+                if matcher.quick_ratio() < floor:
                     continue
-                score = SequenceMatcher(None, target, option, autojunk=False).ratio()
+                score = matcher.ratio()
                 if best_for_page is None or score > best_for_page[0]:
                     best_for_page = (score, line_indexes)
             if best_for_page is not None:
@@ -391,7 +404,6 @@ def _entry_matches(book: LoadedBook, toc: TocPage) -> list[TitleMatch]:
         if not scored:
             continue
         score, page_number, line_indexes = scored[0]
-        minimum = 0.95 if len(target) <= 4 else 0.86
         if score < minimum:
             continue
         if len(scored) > 1 and scored[1][0] >= score - 0.03 and scored[1][1] != page_number:
@@ -483,7 +495,7 @@ def _toc_candidates(book: LoadedBook) -> list[dict[str, Any]]:
     if not toc_pages:
         return []
     toc = toc_pages[0]
-    matches = _entry_matches(book, toc)
+    matches = _entry_matches(book, toc, toc_pages=toc_pages)
     candidates = [
         _candidate(
             book=book,

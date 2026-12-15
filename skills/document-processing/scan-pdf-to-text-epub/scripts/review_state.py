@@ -588,6 +588,83 @@ class Review:
         self._configured_visuals_by_id = {
             str(visual["id"]): visual for visual in self._configured_visuals
         }
+        self._geometry_pages = {
+            page: {
+                "pdf_width": page_data["width"],
+                "pdf_height": page_data["height"],
+            }
+            for page, page_data in self._pages.items()
+        }
+
+        visual_candidates_by_page: dict[int, list[Mapping[str, Any]]] = {}
+        for candidate in sorted(
+            self._visual_candidates,
+            key=lambda value: str(value["candidate_id"]),
+        ):
+            visual_candidates_by_page.setdefault(int(candidate["page"]), []).append(
+                candidate
+            )
+        self._visual_candidates_by_page = {
+            page: tuple(items) for page, items in visual_candidates_by_page.items()
+        }
+
+        configured_visuals_by_page: dict[int, list[Mapping[str, Any]]] = {}
+        for visual in sorted(
+            self._configured_visuals,
+            key=lambda value: str(value["id"]),
+        ):
+            configured_visuals_by_page.setdefault(int(visual["page"]), []).append(
+                visual
+            )
+        self._configured_visuals_by_page = {
+            page: tuple(items) for page, items in configured_visuals_by_page.items()
+        }
+
+        structure_candidates_by_page: dict[int, list[Mapping[str, Any]]] = {}
+        for candidate in sorted(
+            self._structure_candidates,
+            key=lambda value: str(value["candidate_id"]),
+        ):
+            for page in candidate.get("source_pages", []):
+                structure_candidates_by_page.setdefault(int(page), []).append(candidate)
+        self._structure_candidates_by_page = {
+            page: tuple(items) for page, items in structure_candidates_by_page.items()
+        }
+
+        configured_articles_by_page: dict[int, list[Mapping[str, Any]]] = {}
+        for article in self._configured_articles:
+            configured_articles_by_page.setdefault(
+                int(article["start_page"]), []
+            ).append(article)
+        self._configured_articles_by_page = {
+            page: tuple(items) for page, items in configured_articles_by_page.items()
+        }
+
+        ocr_findings_by_page: dict[int, list[Mapping[str, Any]]] = {}
+        for finding in sorted(
+            self._ocr_findings,
+            key=lambda value: str(
+                value.get("finding_id")
+                if isinstance(value.get("finding_id"), str)
+                and value.get("finding_id")
+                else value.get("id")
+            ),
+        ):
+            ocr_findings_by_page.setdefault(int(finding["page"]), []).append(finding)
+        self._ocr_findings_by_page = {
+            page: tuple(items) for page, items in ocr_findings_by_page.items()
+        }
+
+        configured_text_checks_by_page: dict[int, list[Any]] = {}
+        for check in self._configured_text_checks:
+            if isinstance(check, Mapping) and "page" in check:
+                configured_text_checks_by_page.setdefault(
+                    int(check["page"]), []
+                ).append(check)
+        self._configured_text_checks_by_page = {
+            page: tuple(items)
+            for page, items in configured_text_checks_by_page.items()
+        }
         self._config_file = config_file
         self._work_dir = work_dir
         self._config_sha256 = config_sha256
@@ -1022,17 +1099,10 @@ class Review:
                 f"visual decision {candidate_id} page must match candidate page"
             )
 
-        geometry_pages = {
-            page: {
-                "pdf_width": page_data["width"],
-                "pdf_height": page_data["height"],
-            }
-            for page, page_data in self._pages.items()
-        }
         try:
             normalize_visuals(
                 {"schema_version": 2, "visuals": [visual]},
-                geometry_pages,
+                self._geometry_pages,
             )
         except GeometryConfigError as error:
             raise ReviewStateError(str(error)) from error
@@ -1107,17 +1177,10 @@ class Review:
                 f"manual visual {visual_id} references missing page {page}"
             )
 
-        geometry_pages = {
-            page_number: {
-                "pdf_width": page_data["width"],
-                "pdf_height": page_data["height"],
-            }
-            for page_number, page_data in self._pages.items()
-        }
         try:
             normalize_visuals(
                 {"schema_version": 2, "visuals": [visual]},
-                geometry_pages,
+                self._geometry_pages,
             )
         except GeometryConfigError as error:
             raise ReviewStateError(str(error)) from error
@@ -1709,7 +1772,6 @@ class Review:
             raise ReviewStateError("review state changed during review session")
 
     def _persist_state(self, state: Mapping[str, Any]) -> None:
-        self._assert_write_base()
         with _state_write_lock(self._state_file):
             self._assert_write_base()
             state_sha256 = _write_state_atomic(self._state_file, state)
@@ -2061,15 +2123,8 @@ class Review:
         )
 
     def _validate_export_visual_geometry(self, config: Mapping[str, Any]) -> None:
-        geometry_pages = {
-            page: {
-                "pdf_width": page_data["width"],
-                "pdf_height": page_data["height"],
-            }
-            for page, page_data in self._pages.items()
-        }
         try:
-            normalize_visuals(config, geometry_pages)
+            normalize_visuals(config, self._geometry_pages)
         except GeometryConfigError as error:
             raise ReviewStateError(str(error)) from error
 
@@ -2503,6 +2558,128 @@ class Review:
             )
         return destination_file
 
+    @staticmethod
+    def _summary_candidate_state(
+        candidate: Mapping[str, Any],
+        decisions: Mapping[str, Any],
+        *,
+        ignored_ids: frozenset[str],
+        enabled_candidate_ids: frozenset[str] = frozenset(),
+    ) -> str:
+        raw_id = candidate.get("candidate_id")
+        candidate_id = (
+            raw_id if isinstance(raw_id, str) and raw_id.strip() else None
+        )
+        if candidate_id is not None and candidate_id in decisions:
+            decision = decisions[candidate_id]
+            if isinstance(decision, Mapping):
+                decision_name = decision.get("decision")
+                if decision_name == "ignore":
+                    return "ignored"
+                if decision_name == "accept":
+                    return "accepted"
+        status = candidate.get("status")
+        if isinstance(status, str):
+            status_name = status.casefold()
+            if status_name == "ignored":
+                return "ignored"
+            if status_name in {"configured", "accepted", "confirmed", "done"}:
+                return "accepted"
+        if candidate_id is not None and candidate_id in ignored_ids:
+            return "ignored"
+        if candidate_id is not None and candidate_id in enabled_candidate_ids:
+            return "accepted"
+        return "pending"
+
+    def session_summary(
+        self,
+        ignored_visual_candidates: frozenset[str] = frozenset(),
+        ignored_structure_candidates: frozenset[str] = frozenset(),
+    ) -> tuple[list[dict[str, Any]], int, bool]:
+        """Compute per-page candidate counts and deduplicated pending total without deepcopy."""
+        decisions = self._state.get("decisions", {})
+        visual_decisions = decisions.get("visuals", {})
+        if not isinstance(visual_decisions, Mapping):
+            visual_decisions = {}
+        structure_decisions = decisions.get("structure", {})
+        if not isinstance(structure_decisions, Mapping):
+            structure_decisions = {}
+
+        summaries: list[dict[str, Any]] = []
+        pending_keys: set[tuple[str, str, str]] = set()
+        for page in sorted(self._pages):
+            visual_candidates = self._visual_candidates_by_page.get(page, ())
+            structure_candidates = self._structure_candidates_by_page.get(page, ())
+            configured_visuals = self._configured_visuals_by_page.get(page, ())
+            enabled_candidate_ids = frozenset(
+                str(visual["candidate_id"])
+                for visual in configured_visuals
+                if visual.get("enabled") is True
+                and isinstance(visual.get("candidate_id"), str)
+                and visual["candidate_id"].strip()
+            )
+            candidate_count = len(visual_candidates) + len(structure_candidates)
+            pending_count = 0
+            accepted_count = 0
+            ignored_count = 0
+
+            for index, candidate in enumerate(visual_candidates):
+                state = self._summary_candidate_state(
+                    candidate,
+                    visual_decisions,
+                    ignored_ids=ignored_visual_candidates,
+                    enabled_candidate_ids=enabled_candidate_ids,
+                )
+                if state == "pending":
+                    pending_count += 1
+                    raw_id = candidate.get("candidate_id")
+                    if isinstance(raw_id, str) and raw_id.strip():
+                        pending_keys.add(("visuals", "candidate", raw_id))
+                    else:
+                        pending_keys.add(("visuals", "anonymous", f"{page}:{index}"))
+                elif state == "accepted":
+                    accepted_count += 1
+                else:
+                    ignored_count += 1
+
+            for index, candidate in enumerate(structure_candidates):
+                state = self._summary_candidate_state(
+                    candidate,
+                    structure_decisions,
+                    ignored_ids=ignored_structure_candidates,
+                )
+                if state == "pending":
+                    pending_count += 1
+                    raw_id = candidate.get("candidate_id")
+                    if isinstance(raw_id, str) and raw_id.strip():
+                        pending_keys.add(("structure", "candidate", raw_id))
+                    else:
+                        pending_keys.add(("structure", "anonymous", f"{page}:{index}"))
+                elif state == "accepted":
+                    accepted_count += 1
+                else:
+                    ignored_count += 1
+
+            if candidate_count == 0:
+                status = "empty"
+            elif pending_count:
+                status = "pending"
+            elif accepted_count:
+                status = "accepted"
+            elif ignored_count == candidate_count:
+                status = "ignored"
+            else:
+                status = "accepted"
+            summaries.append(
+                {
+                    "number": page,
+                    "status": status,
+                    "pending_count": pending_count,
+                    "candidate_count": candidate_count,
+                }
+            )
+        return summaries, len(pending_keys), self.can_undo
+
     def read(
         self,
         page: int,
@@ -2519,53 +2696,30 @@ class Review:
         if "visuals" in requested:
             page_view["visual_candidates"] = [
                 copy.deepcopy(candidate)
-                for candidate in sorted(
-                    self._visual_candidates,
-                    key=lambda value: str(value["candidate_id"]),
-                )
-                if candidate.get("page") == page
+                for candidate in self._visual_candidates_by_page.get(page, ())
             ]
             page_view["configured_visuals"] = [
                 copy.deepcopy(visual)
-                for visual in sorted(
-                    self._configured_visuals,
-                    key=lambda value: str(value["id"]),
-                )
-                if visual.get("page") == page
+                for visual in self._configured_visuals_by_page.get(page, ())
             ]
         if "structure" in requested:
             page_view["structure_candidates"] = [
                 copy.deepcopy(candidate)
-                for candidate in sorted(
-                    self._structure_candidates,
-                    key=lambda value: str(value["candidate_id"]),
-                )
-                if page in candidate.get("source_pages", [])
+                for candidate in self._structure_candidates_by_page.get(page, ())
             ]
             page_view["configured_articles"] = [
                 copy.deepcopy(article)
-                for article in self._configured_articles
-                if article.get("start_page") == page
+                for article in self._configured_articles_by_page.get(page, ())
             ]
         if "ocr" in requested:
             page_view["ocr_findings"] = [
                 copy.deepcopy(finding)
-                for finding in sorted(
-                    self._ocr_findings,
-                    key=lambda value: str(
-                        value.get("finding_id")
-                        if isinstance(value.get("finding_id"), str)
-                        and value.get("finding_id")
-                        else value.get("id")
-                    ),
-                )
-                if finding.get("page") == page
+                for finding in self._ocr_findings_by_page.get(page, ())
             ]
         if "checks" in requested:
             page_view["configured_text_checks"] = [
                 copy.deepcopy(check)
-                for check in self._configured_text_checks
-                if isinstance(check, Mapping) and check.get("page") == page
+                for check in self._configured_text_checks_by_page.get(page, ())
             ]
             page_view["global_text_checks"] = [
                 copy.deepcopy(check) for check in self._global_text_checks
@@ -2613,6 +2767,121 @@ class Review:
             }
         page_view["decisions"] = decisions_view
         return page_view
+
+    def apply_batch(self, commands: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        if isinstance(commands, (str, bytes, Mapping)):
+            raise ReviewStateError("commands must be a non-empty list of objects")
+        command_list = list(commands)
+        if not command_list:
+            raise ReviewStateError("commands must be a non-empty list of objects")
+
+        next_state = copy.deepcopy(self._state)
+        results: list[dict[str, Any]] = []
+        visuals = next_state["decisions"]["visuals"]
+        structure = next_state["decisions"].setdefault("structure", {})
+
+        for command in command_list:
+            if not isinstance(command, Mapping):
+                raise ReviewStateError("command must be an object")
+            command_type = command.get("type")
+            if command_type == "structure":
+                candidate_id = command.get("candidate_id")
+                if not isinstance(candidate_id, str) or not candidate_id:
+                    raise ReviewStateError(
+                        "structure command must have a non-empty candidate_id"
+                    )
+                candidate = self._structure_candidates_by_id.get(candidate_id)
+                if candidate is None:
+                    raise ReviewStateError(
+                        f"structure candidate {candidate_id} does not exist"
+                    )
+                decision_type = command.get("decision")
+                if decision_type == "ignore":
+                    reason = command.get("reason")
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ReviewStateError(
+                            f"structure candidate {candidate_id} ignore requires a non-empty reason"
+                        )
+                    decision: dict[str, Any] = {
+                        "decision": "ignore",
+                        "reason": reason,
+                    }
+                elif decision_type == "accept":
+                    decision = {
+                        "decision": "accept",
+                        "change": self._validate_structure_change(
+                            candidate_id,
+                            candidate.get("proposed_change"),
+                        ),
+                    }
+                else:
+                    raise ReviewStateError(
+                        f"structure candidate {candidate_id} decision must be accept or ignore"
+                    )
+                before = (
+                    copy.deepcopy(structure.get(candidate_id))
+                    if candidate_id in structure
+                    else None
+                )
+                structure[candidate_id] = copy.deepcopy(decision)
+                next_state["history"].append(
+                    {"kind": "structure", "key": candidate_id, "before": before}
+                )
+                results.append(copy.deepcopy(decision))
+            elif command_type == "visual":
+                candidate_id = command.get("candidate_id")
+                if not isinstance(candidate_id, str) or not candidate_id:
+                    raise ReviewStateError(
+                        "visual command must have a non-empty candidate_id"
+                    )
+                candidate = self._visual_candidates_by_id.get(candidate_id)
+                if candidate is None:
+                    raise ReviewStateError(
+                        f"visual candidate {candidate_id} does not exist"
+                    )
+                decision_type = command.get("decision")
+                if decision_type == "ignore":
+                    reason = command.get("reason")
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ReviewStateError(
+                            f"visual candidate {candidate_id} ignore requires a non-empty reason"
+                        )
+                    decision = {"decision": "ignore", "reason": reason}
+                elif decision_type == "accept":
+                    decision = {
+                        "decision": "accept",
+                        "visual": self._validate_visual(
+                            candidate_id,
+                            candidate,
+                            command.get("visual"),
+                        ),
+                    }
+                else:
+                    raise ReviewStateError(
+                        f"visual candidate {candidate_id} decision must be accept or ignore"
+                    )
+                before = (
+                    copy.deepcopy(visuals.get(candidate_id))
+                    if candidate_id in visuals
+                    else None
+                )
+                visuals[candidate_id] = copy.deepcopy(decision)
+                next_state["history"].append(
+                    {"kind": "visual", "key": candidate_id, "before": before}
+                )
+                results.append(copy.deepcopy(decision))
+            else:
+                raise ReviewStateError(
+                    "batch apply only supports structure and visual decisions"
+                )
+
+        next_state["revision"] = self._state["revision"] + 1
+        self._ensure_unique_visual_ids(
+            visuals,
+            next_state["decisions"].get("manual_visuals", {}),
+        )
+        self._persist_state(next_state)
+        return results
 
     def apply(self, command: Mapping[str, Any]) -> dict[str, Any]:
         if not isinstance(command, Mapping):

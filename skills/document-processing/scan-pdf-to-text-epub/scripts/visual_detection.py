@@ -8,6 +8,16 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
 
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover - optional acceleration
+    np = None  # type: ignore[assignment]
+
+try:
+    from scipy import ndimage as ndi
+except ImportError:  # pragma: no cover - optional acceleration
+    ndi = None  # type: ignore[assignment]
+
 
 ANALYSIS_MAX_SIDE = 1000
 GRID_CELL_SIZE = 8
@@ -28,7 +38,7 @@ def _scaled_image(image: Image.Image) -> Image.Image:
     if scale == 1.0:
         return image.convert("L")
     size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
-    return image.convert("L").resize(size, Image.Resampling.LANCZOS)
+    return image.convert("L").resize(size, Image.Resampling.BILINEAR)
 
 
 def _ink_mask(image: Image.Image, payload: dict[str, Any]) -> Image.Image:
@@ -60,6 +70,28 @@ def _components(mask: Image.Image) -> list[tuple[int, int, int, int]]:
     threshold = round(255 * GRID_DENSITY_THRESHOLD)
     active = density.point(lambda value: 255 if value >= threshold else 0)
     active = active.filter(ImageFilter.MaxFilter(3)).filter(ImageFilter.MinFilter(3))
+    if np is not None and ndi is not None:
+        arr = np.asarray(active) > 0
+        if not arr.any():
+            return []
+        labeled, _ = ndi.label(arr)
+        boxes: list[tuple[int, int, int, int]] = []
+        for item in ndi.find_objects(labeled):
+            if item is None:
+                continue
+            y_slice, x_slice = item
+            min_x, max_x = int(x_slice.start), int(x_slice.stop) - 1
+            min_y, max_y = int(y_slice.start), int(y_slice.stop) - 1
+            boxes.append(
+                (
+                    math.floor(min_x * mask.width / grid_width),
+                    math.floor(min_y * mask.height / grid_height),
+                    math.ceil((max_x + 1) * mask.width / grid_width),
+                    math.ceil((max_y + 1) * mask.height / grid_height),
+                )
+            )
+        return boxes
+
     pixels = _pixel_values(active)
     seen = bytearray(grid_width * grid_height)
     boxes: list[tuple[int, int, int, int]] = []
@@ -194,6 +226,8 @@ def _mean_ink(mask: Image.Image) -> float:
     area = mask.width * mask.height
     if not area:
         return 0.0
+    if np is not None:
+        return float(np.asarray(mask, dtype=np.float64).mean() / 255.0)
     return sum(
         value * count for value, count in enumerate(mask.histogram())
     ) / (255 * area)
@@ -573,10 +607,16 @@ def preserve_candidate_ids(
 
 
 def detect_visual_candidates(
-    page: dict[str, Any], payload: dict[str, Any]
+    page: dict[str, Any],
+    payload: dict[str, Any],
+    *,
+    source_image: Image.Image | None = None,
 ) -> list[dict[str, Any]]:
-    with Image.open(Path(page["image"])) as source:
-        image = _scaled_image(source)
+    if source_image is not None:
+        image = _scaled_image(source_image)
+    else:
+        with Image.open(Path(page["image"])) as source:
+            image = _scaled_image(source)
     mask = _ink_mask(image, payload)
     page_area = image.width * image.height
     scale_x = float(payload["pdf_width"]) / image.width

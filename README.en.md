@@ -51,6 +51,7 @@ ChatGPT Desktop/Work, Claude Code, Kimi Code CLI, Cursor, OpenCode, Gemini CLI a
 | Creative media | [`yiyan`](skills/creative-media/yiyan/) | Distills podcast transcripts, video transcripts or long articles into calm, complete information bullets | "Compress this long piece into information bullets", "Clean up this podcast transcript" |
 | Creative media | [`laoqian-chart`](skills/creative-media/laoqian-chart/) | Generates PNG charts for newsletters or podcasts using a fixed canvas, font, palette and layout | "Use the laoqian template", "Turn this data into consistent charts" |
 | Document processing | [`pdf-generation`](skills/document-processing/pdf-generation/) | Documents the fix for dollar amounts being misparsed by LaTeX math mode when converting Markdown to PDF | "Fix misplaced dollar amounts in a weekly PDF", "Check a Pandoc PDF export" |
+| Document processing | [`pdf-md-to-epub`](skills/document-processing/pdf-md-to-epub/) | Extracts PDFs to Markdown with images via MinerU/Marker/Docling/PyMuPDF, audits text with low LLM token usage, and builds validated EPUB 3 | "Convert this PDF to EPUB via MinerU", "Turn this MinerU markdown zip into an EPUB" |
 | Document processing | [`scan-pdf-to-text-epub`](skills/document-processing/scan-pdf-to-text-epub/) | Converts scanned PDFs into searchable EPUB 3, preserving figures, restoring complex layouts, and completing cover, publication metadata, reproducible builds and external validation | "Convert this scanned PDF into a text EPUB", "Fix missing figures in an OCR EPUB" |
 | Knowledge learning | [`critical-thinking-framework`](skills/knowledge-learning/critical-thinking-framework/) | Reviews sources, evidence quality, cognitive bias, causality and alternative explanations through a six-step framework | "Analyze this claim critically", "How credible is this information" |
 | Knowledge learning | [`domain-cornerstone`](skills/knowledge-learning/domain-cornerstone/) | Extracts 120-130 time-tested core beliefs about a domain across nine dimensions | "Give me the cornerstones of investing", "The basics of X", "cornerstone of X" |
@@ -100,6 +101,7 @@ For content distillation and data visualization.
 For turning hard-to-search or hard-to-reuse documents into structured, searchable reading formats.
 
 - `pdf-generation` captures the diagnosis and fix for dollar signs triggering math mode when Markdown is converted to PDF via Pandoc/XeLaTeX.
+- `pdf-md-to-epub` is a fast, low-token alternative for converting PDFs to EPUB: it uses open-source engines (local MinerU or `mineru.net` `.zip` exports, Marker, Docling, or PyMuPDF) to produce Markdown + `images/`, runs a deterministic audit so an LLM only reviews compact text summaries and cleaning rules, and compiles a validated, reproducible EPUB 3 + companion TXT.
 - `scan-pdf-to-text-epub` targets scanned or image-based PDFs, decides between the text-layer and OCR paths automatically, and produces a reflowable EPUB 3 plus a companion TXT. It proposes numbered visual candidates with explainable signals, generates OCR risk reports that never silently change characters, and uses acceptable/ignorable structure candidates to help confirm the table of contents, chapters, page offsets and running heads. A local three-pane workbench provides a page queue, a scanned-page canvas and a review panel; you can drag crop and text-exclusion boxes, record OCR/body-text checks, undo persistently, and export the decision layer deterministically into a formal configuration. Layout analysis restores two-column reading order, indented paragraphs, cross-page continuations and printed headings; marginalia and foot-of-page attributions follow explicit rules and a conservative retention policy. The publication stage supports source-page or local-image covers, stable identifiers, source ISBN, contributor metadata, fixed ZIP metadata and byte-reproducible builds, and distinguishes pass, fail and skip states across internal validation, EPUBCheck and independent parsers. Whole-book contact-sheet review and duplicate checks remain in place to avoid full-page images, figure text leakage or lost body text. Not suitable for fixed-layout EPUBs whose content is full-page scans.
 
 ### Knowledge learning `knowledge-learning`
@@ -131,6 +133,7 @@ When adding a skill, assign it to exactly one category based on its primary use,
 |   |   `-- yiyan/
 |   |-- document-processing/
 |   |   |-- pdf-generation/
+|   |   |-- pdf-md-to-epub/
 |   |   `-- scan-pdf-to-text-epub/
 |   `-- knowledge-learning/
 |       |-- critical-thinking-framework/

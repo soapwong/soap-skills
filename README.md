@@ -50,6 +50,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 | 创意媒体 | [`yiyan`](skills/creative-media/yiyan/) | 将播客逐字稿、视频文字稿或长文章蒸馏为冷静、完整的信息子弹 | “把这篇长文压成信息子弹”“整理这份播客逐字稿” |
 | 创意媒体 | [`laoqian-chart`](skills/creative-media/laoqian-chart/) | 按固定画布、字体、配色和版式生成公众号或播客数据图 PNG | “按老钱模板做图”“把这组数据画成统一风格图表” |
 | 文档处理 | [`pdf-generation`](skills/document-processing/pdf-generation/) | 记录周报 Markdown 转 PDF 时美元金额被 LaTeX 数学模式误解析的修复流程 | “修复周报 PDF 中美元金额错位”“检查 Pandoc 转 PDF” |
+| 文档处理 | [`pdf-md-to-epub`](skills/document-processing/pdf-md-to-epub/) | 用 MinerU/Marker/Docling/PyMuPDF 将 PDF 转为图文 Markdown，经文本审计低 Token 复查后快速生成 EPUB 3 | “用 MinerU 把这本 PDF 转成 EPUB”“把导出的 Markdown 压缩包做成 EPUB” |
 | 文档处理 | [`scan-pdf-to-text-epub`](skills/document-processing/scan-pdf-to-text-epub/) | 将扫描 PDF 转为可搜索 EPUB 3，保留图表、恢复复杂版式，并完成封面、发布元数据、可复现构建和外部校验 | “把这本扫描 PDF 转成文字 EPUB”“修复 OCR EPUB 丢失的图表” |
 | 知识学习 | [`critical-thinking-framework`](skills/knowledge-learning/critical-thinking-framework/) | 用六步框架审查观点来源、证据质量、认知偏差、因果关系和替代解释 | “批判性分析这个主张”“这条信息可信度如何” |
 | 知识学习 | [`domain-cornerstone`](skills/knowledge-learning/domain-cornerstone/) | 从九个维度提炼一个领域 120-130 条经时间检验的核心认知 | “给我投资学的基石”“XX 领域的基本”“cornerstone of XX” |
@@ -98,6 +99,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 用于把难以检索或复用的文档转换为结构化、可搜索的阅读格式。
 
 - `pdf-generation` 保存 Markdown 经 Pandoc/XeLaTeX 转 PDF 时美元符号触发数学模式的诊断与修复方法。
+- `pdf-md-to-epub` 面向追求速度与低 Token 消耗的 PDF 转 EPUB 场景：先调用开源引擎（MinerU 本地或 `mineru.net` 导出的 `.zip`、Marker、Docling、PyMuPDF）将 PDF 提取为带 `images/` 目录的 Markdown，再生成精简文本审计报告供大模型低成本复查页眉页脚、乱码和章节结构，最后直接编译并校验为可重排 EPUB 3 与配套 TXT。
 - `scan-pdf-to-text-epub` 面向扫描版或图片型 PDF，自动判断文本层或 OCR 路径，生成可重排 EPUB 3 和配套 TXT；它会提出带稳定编号和可解释信号的视觉候选，生成不会自动改字的 OCR 风险报告，并用可接受、可忽略的结构候选辅助确认目录、章节、页码偏移和页眉页脚。本地三栏工作台提供页面队列、扫描页画布和复核面板，可拖动裁切框与文字排除框、记录 OCR/正文检查、持久撤销，并把独立决定层确定性导出为正式配置。布局分析会恢复双栏阅读顺序、缩进段落、跨页续句和印刷标题；边注与页底出处采用显式规则和保守保留策略。发布阶段支持源页或本地图片封面、稳定标识、来源 ISBN、贡献者元数据、固定 ZIP 元数据和字节可复现构建，并区分内部校验、EPUBCheck 与独立解析器的通过、失败和跳过状态。全书联系表复核和重复校验仍用于避免整页图片、图表文字泄漏或正文丢失。不适用于以整页扫描图为内容的固定版式 EPUB。
 
 ### 知识学习 `knowledge-learning`
@@ -129,6 +131,7 @@ ChatGPT Desktop/Work、Claude Code、Kimi Code CLI、Cursor、OpenCode、Gemini 
 |   |   `-- yiyan/
 |   |-- document-processing/
 |   |   |-- pdf-generation/
+|   |   |-- pdf-md-to-epub/
 |   |   `-- scan-pdf-to-text-epub/
 |   `-- knowledge-learning/
 |       |-- critical-thinking-framework/

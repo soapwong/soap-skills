@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import html
+import io
 import json
 import posixpath
 import re
@@ -65,6 +68,7 @@ class Document:
     plain_text: str
     epub_type: str
     is_article: bool = False
+    page_numbers: list[int] = field(default_factory=list)
 
 
 def parse_args() -> argparse.Namespace:
@@ -72,6 +76,12 @@ def parse_args() -> argparse.Namespace:
         description="Build a reflowable EPUB from prepared positioned text and reviewed visuals."
     )
     parser.add_argument("config", type=Path)
+    parser.add_argument(
+        "--visual-dpi",
+        type=int,
+        default=None,
+        help="Optional higher DPI to render enabled visual pages on demand from source_pdf.",
+    )
     return parser.parse_args()
 
 
@@ -301,12 +311,28 @@ def clean_lines(
     payload: dict[str, Any],
     config: dict[str, Any],
     known_titles: set[str],
+    *,
+    header_patterns: list[re.Pattern[str]] | None = None,
+    footer_patterns: list[re.Pattern[str]] | None = None,
+    running_headers: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     height = float(payload["pdf_height"])
-    header_patterns = [re.compile(pattern) for pattern in config.get("header_patterns", [])]
-    footer_patterns = [re.compile(pattern) for pattern in config.get("footer_patterns", [])]
+    compiled_headers = (
+        header_patterns
+        if header_patterns is not None
+        else [re.compile(pattern) for pattern in config.get("header_patterns", [])]
+    )
+    compiled_footers = (
+        footer_patterns
+        if footer_patterns is not None
+        else [re.compile(pattern) for pattern in config.get("footer_patterns", [])]
+    )
     cleaned: list[dict[str, Any]] = []
-    running_headers = {compact(item) for item in config.get("running_headers", [])}
+    running = (
+        running_headers
+        if running_headers is not None
+        else {compact(item) for item in config.get("running_headers", [])}
+    )
     for line in payload.get("lines", []):
         text = line["text"].strip()
         value = compact(text)
@@ -324,11 +350,11 @@ def clean_lines(
         core = re.sub(r"^\d{1,4}|\d{1,4}$", "", value)
         if near_top and core in known_titles:
             continue
-        if configured_top and core in running_headers:
+        if configured_top and core in running:
             continue
-        if configured_top and any(pattern.search(text) for pattern in header_patterns):
+        if configured_top and any(pattern.search(text) for pattern in compiled_headers):
             continue
-        if configured_bottom and any(pattern.search(text) for pattern in footer_patterns):
+        if configured_bottom and any(pattern.search(text) for pattern in compiled_footers):
             continue
         cleaned.append(line)
     return cleaned
@@ -501,13 +527,32 @@ def page_items(
     visuals: list[Visual],
     config: dict[str, Any],
     known_titles: set[str],
+    *,
+    page_visuals: list[Visual] | None = None,
+    header_patterns: list[re.Pattern[str]] | None = None,
+    footer_patterns: list[re.Pattern[str]] | None = None,
+    running_headers: set[str] | None = None,
+    replacements: dict[str, str] | None = None,
 ) -> list[TextItem | Visual]:
-    lines = clean_lines(payload, config, known_titles)
-    page_visuals = [item for item in visuals if item.page == page_number]
-    lines = [line for line in lines if not line_is_excluded(line, page_visuals)]
+    lines = clean_lines(
+        payload,
+        config,
+        known_titles,
+        header_patterns=header_patterns,
+        footer_patterns=footer_patterns,
+        running_headers=running_headers,
+    )
+    resolved_visuals = (
+        page_visuals
+        if page_visuals is not None
+        else [item for item in visuals if item.page == page_number]
+    )
+    lines = [line for line in lines if not line_is_excluded(line, resolved_visuals)]
     page_flow = build_page_flow(payload["pdf_width"], payload["pdf_height"], lines)
-    replacements = config.get("replacements", {})
-    return _assemble_page_items(page_flow, lines, page_visuals, replacements)
+    resolved_replacements = (
+        replacements if replacements is not None else config.get("replacements", {})
+    )
+    return _assemble_page_items(page_flow, lines, resolved_visuals, resolved_replacements)
 
 
 def strip_opening(
@@ -663,7 +708,24 @@ def content_document(
     body.extend(render_block(block, offset) for block in blocks)
     body.append("</article>")
     plain.extend(block.text for block in blocks)
-    return Document(file, title, "".join(body), "\n\n".join(plain), epub_type, is_article)
+    page_numbers: list[int] = []
+    for block in blocks:
+        if block.visual:
+            if block.source_page is not None:
+                page_numbers.append(block.source_page)
+        else:
+            for segment in block.segments:
+                if segment.source_page is not None:
+                    page_numbers.append(segment.source_page)
+    return Document(
+        file,
+        title,
+        "".join(body),
+        "\n\n".join(plain),
+        epub_type,
+        is_article,
+        page_numbers=page_numbers,
+    )
 
 
 def contents_document(documents: list[Document]) -> Document:
@@ -685,46 +747,231 @@ def xhtml_document(document: Document, language: str) -> str:
 </html>"""
 
 
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _crop_source_image(
+    source: Image.Image,
+    pdf_width: float,
+    pdf_height: float,
+    page_visuals: list[Visual],
+    output_dir: Path,
+) -> list[tuple[Visual, bytes, str]]:
+    results: list[tuple[Visual, bytes, str]] = []
+    scale_x = source.width / pdf_width
+    scale_y = source.height / pdf_height
+    for visual in page_visuals:
+        crop = visual.crop
+        cropped = source.crop(
+            (
+                round(crop.left * scale_x),
+                round(crop.top * scale_y),
+                round(crop.right * scale_x),
+                round(crop.bottom * scale_y),
+            )
+        )
+        grayscale = cropped.convert("L")
+        mask = grayscale.point(lambda value: 255 if value < 245 else 0)
+        ink_box = mask.getbbox()
+        if ink_box:
+            margin = 12
+            ink_box = (
+                max(0, ink_box[0] - margin),
+                max(0, ink_box[1] - margin),
+                min(cropped.width, ink_box[2] + margin),
+                min(cropped.height, ink_box[3] + margin),
+            )
+            cropped = cropped.crop(ink_box)
+        cropped = ImageOps.expand(cropped, border=12, fill="white")
+        if cropped.width < 200 or cropped.height < 60:
+            raise ValueError(f"Visual crop is too small: {visual.id} {cropped.size}")
+        buffer = io.BytesIO()
+        cropped.save(buffer, format="PNG", optimize=True)
+        data = buffer.getvalue()
+        (output_dir / visual.file).write_bytes(data)
+        results.append((visual, data, _sha256_bytes(data)))
+    return results
+
+
+def _crop_page_visuals(
+    page: dict[str, Any],
+    page_visuals: list[Visual],
+    output_dir: Path,
+) -> list[tuple[Visual, bytes, str]]:
+    with Image.open(page["image"]) as raw_source:
+        source = raw_source.convert("RGB")
+        return _crop_source_image(
+            source,
+            float(page["pdf_width"]),
+            float(page["pdf_height"]),
+            page_visuals,
+            output_dir,
+        )
+
+
+def _crop_pdf_pages_on_demand(
+    source_pdf: Path,
+    visual_dpi: int,
+    pages: dict[int, dict[str, Any]],
+    misses_by_page: dict[int, list[Visual]],
+    output_dir: Path,
+) -> list[list[tuple[Visual, bytes, str]]]:
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(source_pdf)
+    scale = visual_dpi / 72
+    batches: list[list[tuple[Visual, bytes, str]]] = []
+    try:
+        for page_number, page_visuals in misses_by_page.items():
+            pdf_page = doc[page_number - 1]
+            try:
+                bitmap = pdf_page.render(scale=scale)
+                source = bitmap.to_pil().convert("RGB")
+            finally:
+                pdf_page.close()
+            page = pages[page_number]
+            batches.append(
+                _crop_source_image(
+                    source,
+                    float(page["pdf_width"]),
+                    float(page["pdf_height"]),
+                    page_visuals,
+                    output_dir,
+                )
+            )
+    finally:
+        doc.close()
+    return batches
+
+
 def crop_visuals(
-    visuals: list[Visual], pages: dict[int, dict[str, Any]], work_dir: Path
+    visuals: list[Visual],
+    pages: dict[int, dict[str, Any]],
+    work_dir: Path,
+    *,
+    source_pdf: Path | None = None,
+    visual_dpi: int | None = None,
 ) -> dict[str, bytes]:
     output_dir = work_dir / "visuals"
     output_dir.mkdir(parents=True, exist_ok=True)
+    if not visuals:
+        return {}
+
+    use_pdf_dpi = (
+        visual_dpi is not None
+        and visual_dpi > 0
+        and source_pdf is not None
+        and source_pdf.is_file()
+    )
+    if use_pdf_dpi:
+        try:
+            import pypdfium2  # noqa: F401
+        except ImportError:
+            use_pdf_dpi = False
+
+    cache_path = output_dir / ".crop-cache.json"
+    cache: dict[str, dict[str, Any]] = {}
+    if cache_path.is_file():
+        try:
+            loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                cache = loaded
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            cache = {}
+
+    source_hashes: dict[int, str] = {}
+    pdf_hash = _sha256_file(source_pdf) if use_pdf_dpi and source_pdf is not None else None
     assets: dict[str, bytes] = {}
+    misses_by_page: dict[int, list[Visual]] = {}
+
     for visual in visuals:
-        page = pages[visual.page]
-        with Image.open(page["image"]) as source:
-            source = source.convert("RGB")
-            scale_x = source.width / float(page["pdf_width"])
-            scale_y = source.height / float(page["pdf_height"])
-            crop = visual.crop
-            cropped = source.crop(
-                (
-                    round(crop.left * scale_x),
-                    round(crop.top * scale_y),
-                    round(crop.right * scale_x),
-                    round(crop.bottom * scale_y),
-                )
+        page_number = visual.page
+        page = pages[page_number]
+        if use_pdf_dpi:
+            src_sig: Any = ["pdf", pdf_hash, visual_dpi]
+        else:
+            if page_number not in source_hashes:
+                source_hashes[page_number] = _sha256_file(Path(page["image"]))
+            src_sig = source_hashes[page_number]
+        cache_key = [
+            src_sig,
+            float(page["pdf_width"]),
+            float(page["pdf_height"]),
+            [visual.crop.left, visual.crop.top, visual.crop.right, visual.crop.bottom],
+        ]
+        cached = cache.get(visual.file)
+        output = output_dir / visual.file
+        if (
+            isinstance(cached, dict)
+            and cached.get("key") == cache_key
+            and isinstance(cached.get("output_sha256"), str)
+            and output.is_file()
+        ):
+            data = output.read_bytes()
+            if _sha256_bytes(data) == cached["output_sha256"]:
+                assets[visual.file] = data
+                continue
+        misses_by_page.setdefault(page_number, []).append(visual)
+
+    if misses_by_page:
+        if use_pdf_dpi and source_pdf is not None and visual_dpi is not None:
+            batches = _crop_pdf_pages_on_demand(
+                source_pdf, visual_dpi, pages, misses_by_page, output_dir
             )
-            grayscale = cropped.convert("L")
-            mask = grayscale.point(lambda value: 255 if value < 245 else 0)
-            ink_box = mask.getbbox()
-            if ink_box:
-                margin = 12
-                ink_box = (
-                    max(0, ink_box[0] - margin),
-                    max(0, ink_box[1] - margin),
-                    min(cropped.width, ink_box[2] + margin),
-                    min(cropped.height, ink_box[3] + margin),
+        else:
+            page_items_list = list(misses_by_page.items())
+            if len(page_items_list) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(page_items_list))) as executor:
+                    batches = list(
+                        executor.map(
+                            lambda item: _crop_page_visuals(
+                                pages[item[0]], item[1], output_dir
+                            ),
+                            page_items_list,
+                        )
+                    )
+            else:
+                page_number, page_visuals = page_items_list[0]
+                batches = [_crop_page_visuals(pages[page_number], page_visuals, output_dir)]
+
+        for batch in batches:
+            for visual, data, output_sha256 in batch:
+                page = pages[visual.page]
+                assets[visual.file] = data
+                src_sig = (
+                    ["pdf", pdf_hash, visual_dpi]
+                    if use_pdf_dpi
+                    else source_hashes[visual.page]
                 )
-                cropped = cropped.crop(ink_box)
-            cropped = ImageOps.expand(cropped, border=12, fill="white")
-            if cropped.width < 200 or cropped.height < 60:
-                raise ValueError(f"Visual crop is too small: {visual.id} {cropped.size}")
-            output = output_dir / visual.file
-            cropped.save(output, format="PNG", optimize=True)
-            assets[visual.file] = output.read_bytes()
-    return assets
+                cache[visual.file] = {
+                    "key": [
+                        src_sig,
+                        float(page["pdf_width"]),
+                        float(page["pdf_height"]),
+                        [
+                            visual.crop.left,
+                            visual.crop.top,
+                            visual.crop.right,
+                            visual.crop.bottom,
+                        ],
+                    ],
+                    "output_sha256": output_sha256,
+                }
+        cache_path.write_text(
+            json.dumps(cache, ensure_ascii=False, indent=2, sort_keys=True),
+            encoding="utf-8",
+        )
+
+    return {visual.file: assets[visual.file] for visual in visuals}
 
 
 def write_epub(
@@ -732,6 +979,8 @@ def write_epub(
     publication: Publication,
     documents: list[Document],
     visual_assets: dict[str, bytes],
+    *,
+    offset: int = 0,
 ) -> None:
     language = publication.language
     cover = publication.cover
@@ -759,12 +1008,29 @@ def write_epub(
         for document in documents
         if document.is_article
     )
+    seen_pages: set[int] = set()
+    page_list_items: list[str] = []
+    for document in documents:
+        for page_number in document.page_numbers:
+            if page_number in seen_pages:
+                continue
+            seen_pages.add(page_number)
+            printed = page_number + offset
+            page_list_items.append(
+                f"<li><a href='{document.file}#page-{page_number:04d}'>{printed}</a></li>"
+            )
+    page_list_nav = (
+        "<nav epub:type='page-list' id='page-list' hidden='hidden'>"
+        f"<h1>页码</h1><ol>{''.join(page_list_items)}</ol></nav>"
+        if page_list_items
+        else ""
+    )
     nav = f"""<?xml version='1.0' encoding='utf-8'?>
 <html xmlns='http://www.w3.org/1999/xhtml' xmlns:epub='http://www.idpf.org/2007/ops' lang='{html.escape(language, quote=True)}' xml:lang='{html.escape(language, quote=True)}'>
 <head><title>目录</title><link rel='stylesheet' href='style.css' type='text/css'/></head>
 <body><nav epub:type='toc' id='toc' class='toc'><h1>目录</h1><ol>
 <li><span>前置内容</span><ol>{front}</ol></li><li><span>正文</span><ol>{articles}</ol></li>
-</ol></nav></body></html>"""
+</ol></nav>{page_list_nav}</body></html>"""
     cover_item = ""
     cover_document_item = ""
     cover_spine_item = ""
@@ -977,8 +1243,26 @@ def _build_main() -> int:
         return 1
     known_titles = {compact(item) for item in config.get("running_headers", [])}
     known_titles.update(compact(article["title"]) for article in config.get("articles", []))
+    header_patterns = [re.compile(pattern) for pattern in config.get("header_patterns", [])]
+    footer_patterns = [re.compile(pattern) for pattern in config.get("footer_patterns", [])]
+    running_headers = {compact(item) for item in config.get("running_headers", [])}
+    replacements = config.get("replacements", {})
+    visuals_by_page: dict[int, list[Visual]] = {}
+    for visual in visuals:
+        visuals_by_page.setdefault(visual.page, []).append(visual)
     page_content = {
-        page_number: page_items(page_number, payload, visuals, config, known_titles)
+        page_number: page_items(
+            page_number,
+            payload,
+            visuals,
+            config,
+            known_titles,
+            page_visuals=visuals_by_page.get(page_number, []),
+            header_patterns=header_patterns,
+            footer_patterns=footer_patterns,
+            running_headers=running_headers,
+            replacements=replacements,
+        )
         for page_number, payload in pages.items()
         if content_start <= page_number <= content_end
     }
@@ -1072,7 +1356,29 @@ def _build_main() -> int:
     work_dir = Path(manifest["work_dir"])
     if not work_dir.is_absolute():
         work_dir = manifest_path.parent / work_dir
-    visual_assets = crop_visuals(visuals, pages, work_dir)
+    raw_source_pdf = manifest.get("source_pdf")
+    source_pdf: Path | None = None
+    if isinstance(raw_source_pdf, str) and raw_source_pdf.strip():
+        candidate_pdf = Path(raw_source_pdf)
+        source_pdf = (
+            candidate_pdf
+            if candidate_pdf.is_absolute()
+            else manifest_path.parent / candidate_pdf
+        ).resolve()
+    visual_dpi = (
+        args.visual_dpi
+        if args.visual_dpi is not None
+        else config.get("visual_dpi")
+    )
+    if visual_dpi is not None:
+        visual_dpi = int(visual_dpi)
+    visual_assets = crop_visuals(
+        visuals,
+        pages,
+        work_dir,
+        source_pdf=source_pdf,
+        visual_dpi=visual_dpi,
+    )
     output_epub = Path(config["output_epub"])
     if not output_epub.is_absolute():
         output_epub = config_path.parent / output_epub
@@ -1083,7 +1389,7 @@ def _build_main() -> int:
     output_txt.write_text(
         "\n\n\n".join(document.plain_text for document in documents), encoding="utf-8"
     )
-    write_epub(output_epub, publication, documents, visual_assets)
+    write_epub(output_epub, publication, documents, visual_assets, offset=offset)
     print(f"wrote {output_epub}")
     print(f"wrote {output_txt}")
     print(
